@@ -51,6 +51,31 @@ class ContactRepository {
   }
 
   Future<int> deleteContact(int id) async {
+    final referenced = await _dbHelper.rawQuery(
+      '''
+      SELECT 1 FROM split_bill_shares s
+      JOIN split_bills b ON b.id = s.bill_id
+      JOIN split_expenses e ON e.id = b.split_id
+      WHERE s.contact_id = ? AND e.allocation_mode = 'per_bill'
+      UNION
+      SELECT 1 FROM split_bills b
+      JOIN split_expenses e ON e.id = b.split_id
+      WHERE b.paid_by_contact_id = ?
+        AND (e.allocation_mode = 'per_bill' OR e.status != 'settled')
+      UNION
+      SELECT 1 FROM split_participants p
+      JOIN split_expenses e ON e.id = p.split_id
+      WHERE p.contact_id = ?
+        AND (e.allocation_mode = 'per_bill' OR e.status != 'settled')
+      LIMIT 1
+    ''',
+      [id, id, id],
+    );
+    if (referenced.isNotEmpty) {
+      throw StateError(
+        'This contact is in a group expense. Update or delete that expense before deleting the contact.',
+      );
+    }
     return _dbHelper.delete('contacts', where: 'id = ?', whereArgs: [id]);
   }
 

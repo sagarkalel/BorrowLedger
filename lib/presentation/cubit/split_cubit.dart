@@ -258,7 +258,7 @@ class SplitCubit extends Cubit<SplitState> {
   }
 
   /// Create a new split expense
-  Future<void> createSplit(
+  Future<bool> createSplit(
     SplitExpenseModel split,
     List<SplitParticipantModel> participants, [
     List<SplitBillModel>? bills,
@@ -278,14 +278,16 @@ class SplitCubit extends Cubit<SplitState> {
         state.copyWith(successMessage: 'Group expense created successfully'),
       );
       await loadSplits();
+      return true;
     } catch (e) {
       log('SplitCubit: Error creating split - $e');
       emit(state.copyWith(error: 'Failed to create group expense: $e'));
+      return false;
     }
   }
 
   /// Update an existing split expense
-  Future<void> updateSplit(
+  Future<bool> updateSplit(
     SplitExpenseModel split, [
     List<SplitParticipantModel>? participants,
     List<SplitBillModel>? bills,
@@ -299,9 +301,11 @@ class SplitCubit extends Cubit<SplitState> {
         state.copyWith(successMessage: 'Group expense updated successfully'),
       );
       await loadSplits();
+      return true;
     } catch (e) {
       log('SplitCubit: Error updating split - $e');
       emit(state.copyWith(error: 'Failed to update group expense: $e'));
+      return false;
     }
   }
 

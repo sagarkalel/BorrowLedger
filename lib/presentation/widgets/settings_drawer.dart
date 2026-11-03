@@ -13,6 +13,7 @@ import 'package:borrow_ledger/core/services/app_lock_service.dart';
 import 'package:borrow_ledger/core/services/upi_service.dart';
 import 'package:borrow_ledger/core/services/contact_avatar_service.dart';
 import 'package:borrow_ledger/core/utils/form_input_utils.dart';
+import 'package:borrow_ledger/core/utils/split_bill_allocation.dart';
 import 'package:borrow_ledger/l10n/app_localizations.dart';
 import 'package:borrow_ledger/presentation/screens/splash_screen.dart';
 import 'package:borrow_ledger/presentation/widgets/clear_data_dialog.dart';
@@ -77,12 +78,14 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
     'split_expenses',
     'split_participants',
     'split_bills',
+    'split_bill_shares',
     'udhari_items',
     'udhari_quantities',
     'shared_spend_purposes',
   ];
 
   static const List<String> _backupDeleteOrder = [
+    'split_bill_shares',
     'split_bills',
     'split_participants',
     'split_expenses',
@@ -885,6 +888,7 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
       }).toList();
     }
 
+    SplitBillAllocation.validateBackupRows(rowsByTable);
     return rowsByTable;
   }
 
@@ -1118,6 +1122,7 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
 
       final splitBills = await dbHelper.query('split_bills');
       developer.log('✅ Split bills fetched: ${splitBills.length}');
+      final splitBillShares = await dbHelper.query('split_bill_shares');
 
       final udhariItems = await dbHelper.query('udhari_items');
       developer.log('✅ Udhari items fetched: ${udhariItems.length}');
@@ -1143,6 +1148,7 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
           'split_expenses': splits,
           'split_participants': participants,
           'split_bills': splitBills,
+          'split_bill_shares': splitBillShares,
           'udhari_items': udhariItems,
           'udhari_quantities': udhariQuantities,
           'shared_spend_purposes': sharedSpendPurposes,
@@ -1152,6 +1158,7 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
           'total_expenses': expenses.length,
           'total_splits': splits.length,
           'total_split_bills': splitBills.length,
+          'total_split_bill_shares': splitBillShares.length,
           'total_udhari_items': udhariItems.length,
           'total_udhari_quantities': udhariQuantities.length,
           'total_shared_spend_purposes': sharedSpendPurposes.length,

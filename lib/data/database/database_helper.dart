@@ -141,6 +141,7 @@ class DatabaseHelper {
       description TEXT,
       date TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending',
+      allocation_mode TEXT NOT NULL DEFAULT 'legacy',
       settlement_route_mode TEXT NOT NULL DEFAULT 'optimized',
       settlement_mediator_contact_id INTEGER,
       generated_synced_at TEXT,
@@ -151,6 +152,7 @@ class DatabaseHelper {
     log('DatabaseHelper: Split expenses table created');
 
     await _createSplitBillsTable(db);
+    await _createSplitBillSharesTable(db);
 
     // Split participants table
     await db.execute('''
@@ -301,6 +303,15 @@ class DatabaseHelper {
     );
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_split_bills_date ON split_bills(date DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_split_bill_shares_bill ON split_bill_shares(bill_id)',
+    );
+    await db.execute(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_split_bill_shares_user ON split_bill_shares(bill_id) WHERE contact_id IS NULL',
+    );
+    await db.execute(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_split_bill_shares_contact ON split_bill_shares(bill_id, contact_id) WHERE contact_id IS NOT NULL',
     );
 
     // Split participants indexes
@@ -714,6 +725,19 @@ class DatabaseHelper {
       }
     }
 
+    if (oldVersion < 17) {
+      await db.execute(
+        "ALTER TABLE split_expenses ADD COLUMN allocation_mode TEXT NOT NULL DEFAULT 'legacy'",
+      );
+      await db.execute(
+        'ALTER TABLE split_bills ADD COLUMN split_equally INTEGER NOT NULL DEFAULT 1',
+      );
+      await db.execute(
+        'ALTER TABLE split_bills ADD COLUMN everyone_selection INTEGER NOT NULL DEFAULT 1',
+      );
+      await _createSplitBillSharesTable(db);
+    }
+
     // Ensure all indexes exist (for any version upgrade)
     await _createIndexes(db);
     log('DatabaseHelper: Database upgrade completed');
@@ -871,9 +895,11 @@ class DatabaseHelper {
     final db = await database;
     await _createSharedSpendPurposeTable(db);
     await _createSplitBillsTable(db);
+    await _createSplitBillSharesTable(db);
     await _createContactSettlementTables(db);
     await db.delete('contact_settlement_effects');
     await db.delete('contact_settlements');
+    await db.delete('split_bill_shares');
     await db.delete('split_bills');
     await db.delete('split_participants');
     await db.delete('split_expenses');
@@ -907,6 +933,9 @@ class DatabaseHelper {
     final splitBills = await db.rawQuery(
       'SELECT COUNT(*) as count FROM split_bills',
     );
+    final splitBillShares = await db.rawQuery(
+      'SELECT COUNT(*) as count FROM split_bill_shares',
+    );
     final udhariItems = await db.rawQuery(
       'SELECT COUNT(*) as count FROM udhari_items',
     );
@@ -926,6 +955,7 @@ class DatabaseHelper {
       'expenses': (expenses.first['count'] as int?) ?? 0,
       'splits': (splits.first['count'] as int?) ?? 0,
       'split_bills': (splitBills.first['count'] as int?) ?? 0,
+      'split_bill_shares': (splitBillShares.first['count'] as int?) ?? 0,
       'udhari_items': (udhariItems.first['count'] as int?) ?? 0,
       'udhari_quantities': (udhariQuantities.first['count'] as int?) ?? 0,
       'shared_spend_purposes':
@@ -963,10 +993,25 @@ class DatabaseHelper {
         paid_by_contact_id INTEGER,
         date TEXT NOT NULL,
         note TEXT,
+        split_equally INTEGER NOT NULL DEFAULT 1,
+        everyone_selection INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY (split_id) REFERENCES split_expenses (id) ON DELETE CASCADE,
         FOREIGN KEY (paid_by_contact_id) REFERENCES contacts (id) ON DELETE SET NULL
+      )
+    ''');
+  }
+
+  Future<void> _createSplitBillSharesTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS split_bill_shares (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bill_id INTEGER NOT NULL,
+        contact_id INTEGER,
+        amount_paise INTEGER NOT NULL CHECK(amount_paise >= 0),
+        FOREIGN KEY (bill_id) REFERENCES split_bills (id) ON DELETE CASCADE,
+        FOREIGN KEY (contact_id) REFERENCES contacts (id) ON DELETE RESTRICT
       )
     ''');
   }

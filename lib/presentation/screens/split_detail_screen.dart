@@ -6,6 +6,7 @@ import 'package:borrow_ledger/core/constants/app_text_styles.dart';
 import 'package:borrow_ledger/core/services/share_message_builder.dart';
 import 'package:borrow_ledger/core/utils/split_settlement_calculator.dart';
 import 'package:borrow_ledger/core/utils/currency_formatter.dart';
+import 'package:borrow_ledger/core/utils/split_bill_allocation.dart';
 import 'package:borrow_ledger/data/models/split_model.dart';
 import 'package:borrow_ledger/l10n/app_localizations.dart';
 import 'package:borrow_ledger/presentation/widgets/app_dialog_components.dart';
@@ -715,6 +716,16 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
                               ),
                             ],
                           ),
+                          if (bill.shares.isNotEmpty) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              _billShareSummary(bill, participants, tr.you),
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -1013,6 +1024,24 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     }
 
     return fallbackBills;
+  }
+
+  String _billShareSummary(
+    SplitBillModel bill,
+    List<SplitParticipantModel> participants,
+    String userName,
+  ) {
+    final names = {
+      for (final p in participants) p.contactId: p.contactName ?? '?',
+    };
+    return bill.shares
+        .map((share) {
+          final name = share.contactId == null
+              ? userName
+              : (names[share.contactId] ?? '?');
+          return '$name ${CurrencyFormatter.format(SplitBillAllocation.toRupees(share.amountPaise))}';
+        })
+        .join(' • ');
   }
 
   String _billPayerName(
@@ -1927,10 +1956,13 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     );
     final width = 1080.0;
     final rowHeight = 58.0;
-    final billRowHeight = 50.0;
     final billTableHeight = bills.isEmpty
         ? 0.0
-        : 42.0 + (bills.length * billRowHeight);
+        : 42.0 +
+              bills.fold<double>(
+                0,
+                (height, bill) => height + 50 + bill.shares.length * 19.0,
+              );
     final billsHeight = bills.isEmpty ? 0.0 : 88.0 + billTableHeight;
     final routeTableHeight = routeSteps.isEmpty
         ? 0.0
@@ -2128,6 +2160,7 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
         canvas,
         Rect.fromLTWH(left, y, right - left, billTableHeight),
         bills,
+        participants,
         ownerName,
         textColor,
         mutedColor,
@@ -2486,6 +2519,7 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     Canvas canvas,
     Rect rect,
     List<SplitBillModel> bills,
+    List<SplitParticipantModel> participants,
     String ownerName,
     Color textColor,
     Color mutedColor,
@@ -2506,7 +2540,11 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
       headerFill,
       radius: 14,
     );
-    _drawBillTableVerticals(canvas, rect, lineColor);
+    _drawBillTableVerticals(
+      canvas,
+      Rect.fromLTWH(rect.left, rect.top, rect.width, 38),
+      lineColor,
+    );
     _drawBillTableText(
       canvas,
       rect,
@@ -2586,6 +2624,25 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
         alignRight: true,
       );
       y += 50;
+      for (final share in bill.shares) {
+        final name = share.contactId == null
+            ? ownerName
+            : participants
+                      .where((p) => p.contactId == share.contactId)
+                      .map((p) => p.contactName ?? tr.unknown)
+                      .firstOrNull ??
+                  tr.unknown;
+        _drawText(
+          canvas,
+          '$name: ${_money(SplitBillAllocation.toRupees(share.amountPaise))}',
+          Offset(rect.left + 20, y),
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+          color: mutedColor,
+          maxWidth: rect.width - 40,
+        );
+        y += 19;
+      }
     }
   }
 

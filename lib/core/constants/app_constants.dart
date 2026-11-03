@@ -7,7 +7,7 @@ class AppConstants {
 
   // Database
   static const String dbName = 'borrow_ledger.db';
-  static const int dbVersion = 16; // Added UPI settlement details
+  static const int dbVersion = 17; // Added per-bill group expense shares
 
   // Storage Keys
   static const String themeKey = 'theme_mode';

@@ -1,4 +1,6 @@
 class SplitExpenseModel {
+  static const legacyAllocation = 'legacy';
+  static const perBillAllocation = 'per_bill';
   final int? id;
   final String title;
   final double totalAmount;
@@ -6,6 +8,7 @@ class SplitExpenseModel {
   final String? description;
   final DateTime date;
   final String status; // pending, settled
+  final String allocationMode;
   final String settlementRouteMode;
   final int? settlementMediatorContactId;
   final DateTime createdAt;
@@ -23,6 +26,7 @@ class SplitExpenseModel {
     this.description,
     required this.date,
     required this.status,
+    this.allocationMode = legacyAllocation,
     this.settlementRouteMode = 'optimized',
     this.settlementMediatorContactId,
     DateTime? createdAt,
@@ -41,6 +45,7 @@ class SplitExpenseModel {
       'description': description,
       'date': date.toIso8601String(),
       'status': status,
+      'allocation_mode': allocationMode,
       'settlement_route_mode': settlementRouteMode,
       'settlement_mediator_contact_id': settlementMediatorContactId,
       'created_at': createdAt.toIso8601String(),
@@ -57,6 +62,7 @@ class SplitExpenseModel {
       description: map['description'] as String?,
       date: DateTime.parse(map['date'] as String),
       status: map['status'] as String,
+      allocationMode: map['allocation_mode'] as String? ?? legacyAllocation,
       settlementRouteMode:
           map['settlement_route_mode'] as String? ?? 'optimized',
       settlementMediatorContactId:
@@ -74,6 +80,7 @@ class SplitExpenseModel {
     String? description,
     DateTime? date,
     String? status,
+    String? allocationMode,
     String? settlementRouteMode,
     int? settlementMediatorContactId,
     bool clearSettlementMediatorContactId = false,
@@ -90,6 +97,7 @@ class SplitExpenseModel {
       description: description ?? this.description,
       date: date ?? this.date,
       status: status ?? this.status,
+      allocationMode: allocationMode ?? this.allocationMode,
       settlementRouteMode: settlementRouteMode ?? this.settlementRouteMode,
       settlementMediatorContactId: clearSettlementMediatorContactId
           ? null
@@ -111,6 +119,9 @@ class SplitBillModel {
   final int? paidByContactId;
   final DateTime date;
   final String? note;
+  final bool splitEqually;
+  final bool everyoneSelection;
+  final List<SplitBillShareModel> shares;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -127,6 +138,9 @@ class SplitBillModel {
     this.paidByContactId,
     required this.date,
     this.note,
+    this.splitEqually = true,
+    this.everyoneSelection = true,
+    this.shares = const [],
     DateTime? createdAt,
     DateTime? updatedAt,
     this.paidByContactName,
@@ -144,6 +158,8 @@ class SplitBillModel {
       'paid_by_contact_id': paidByContactId,
       'date': date.toIso8601String(),
       'note': note,
+      'split_equally': splitEqually ? 1 : 0,
+      'everyone_selection': everyoneSelection ? 1 : 0,
       'created_at': createdAt.toIso8601String(),
       'updated_at': updatedAt.toIso8601String(),
     };
@@ -159,6 +175,9 @@ class SplitBillModel {
       paidByContactId: map['paid_by_contact_id'] as int?,
       date: DateTime.parse(map['date'] as String),
       note: map['note'] as String?,
+      splitEqually: ((map['split_equally'] as num?)?.toInt() ?? 1) == 1,
+      everyoneSelection:
+          ((map['everyone_selection'] as num?)?.toInt() ?? 1) == 1,
       createdAt: DateTime.parse(map['created_at'] as String),
       updatedAt: DateTime.parse(map['updated_at'] as String),
       paidByContactName: map['paid_by_contact_name'] as String?,
@@ -176,6 +195,9 @@ class SplitBillModel {
     bool clearPaidByContactId = false,
     DateTime? date,
     String? note,
+    bool? splitEqually,
+    bool? everyoneSelection,
+    List<SplitBillShareModel>? shares,
     DateTime? createdAt,
     DateTime? updatedAt,
     String? paidByContactName,
@@ -192,12 +214,27 @@ class SplitBillModel {
           : (paidByContactId ?? this.paidByContactId),
       date: date ?? this.date,
       note: note ?? this.note,
+      splitEqually: splitEqually ?? this.splitEqually,
+      everyoneSelection: everyoneSelection ?? this.everyoneSelection,
+      shares: shares ?? this.shares,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       paidByContactName: paidByContactName ?? this.paidByContactName,
       paidByContactAvatar: paidByContactAvatar ?? this.paidByContactAvatar,
     );
   }
+}
+
+class SplitBillShareModel {
+  final int? contactId; // Null means the current user.
+  final int amountPaise;
+
+  const SplitBillShareModel({
+    required this.contactId,
+    required this.amountPaise,
+  });
+
+  bool get isUser => contactId == null;
 }
 
 class SplitParticipantModel {

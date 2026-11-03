@@ -993,6 +993,24 @@ class AppLocalizationsMr extends AppLocalizations {
   String get addParticipants => 'सदस्य जोडा';
 
   @override
+  String addSelectedPeople(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count लोक जोडा',
+      one: '1 व्यक्ती जोडा',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get clearSelection => 'निवड काढा';
+
+  @override
+  String get addOrClearSelectedPeopleFirst =>
+      'दुसरा स्रोत निवडण्यापूर्वी निवडलेले लोक जोडा किंवा निवड काढा.';
+
+  @override
   String get participants => 'सदस्य';
 
   @override
@@ -1253,6 +1271,50 @@ class AppLocalizationsMr extends AppLocalizations {
   String get splitBillsHelp => 'या ग्रुप खर्चात समाविष्ट असणारी बिले जोडा';
 
   @override
+  String get splitAmong => 'यांच्यात वाटा';
+
+  @override
+  String sharingPeople(Object names) {
+    return 'वाटा घेणारे: $names';
+  }
+
+  @override
+  String removePersonFromGroup(Object name) {
+    return '$name यांना काढा';
+  }
+
+  @override
+  String removeBill(Object name) {
+    return 'बिल $name काढा';
+  }
+
+  @override
+  String get reviewBillsFirst => 'आधी बिले तपासा';
+
+  @override
+  String reviewBillsForPerson(Object name, Object bills) {
+    return '$name यांना काढण्यापूर्वी ही बिले बदला: $bills';
+  }
+
+  @override
+  String get chooseBillSharer => 'या बिलासाठी किमान एक व्यक्ती निवडा';
+
+  @override
+  String get invalidBillShares => 'दोन दशांश अंकांपर्यंत योग्य रक्कम टाका';
+
+  @override
+  String get billSharesMustMatch =>
+      'सर्व वाट्यांची बेरीज बिलाच्या रकमेसारखी असावी';
+
+  @override
+  String personBillShare(Object name) {
+    return '$name यांचा वाटा';
+  }
+
+  @override
+  String get saveGroupExpenseFailed => 'ग्रुप खर्च जतन करता आला नाही';
+
+  @override
   String get addBill => 'बिल जोडा';
 
   @override
@@ -1275,6 +1337,16 @@ class AppLocalizationsMr extends AppLocalizations {
 
   @override
   String get paidBy => 'कोणी दिले';
+
+  @override
+  String paymentLeft(Object amount) {
+    return 'बाकी $amount';
+  }
+
+  @override
+  String paymentOverBy(Object amount) {
+    return 'जास्त $amount';
+  }
 
   @override
   String get paidByMe => 'मी दिले';

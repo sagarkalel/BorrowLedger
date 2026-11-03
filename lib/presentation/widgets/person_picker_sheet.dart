@@ -21,6 +21,16 @@ class PersonPickerResult {
   const PersonPickerResult({required this.contact, required this.isManual});
 }
 
+class GroupParticipantPickerResult {
+  final List<ContactModel> contacts;
+  final bool isSavedPeopleBatch;
+
+  const GroupParticipantPickerResult({
+    required this.contacts,
+    required this.isSavedPeopleBatch,
+  });
+}
+
 Future<PersonPickerResult?> showPersonPickerSheet({
   required BuildContext context,
   required List<ContactModel> contacts,
@@ -41,11 +51,28 @@ Future<PersonPickerResult?> showPersonPickerSheet({
   );
 }
 
+Future<GroupParticipantPickerResult?> showGroupParticipantPickerSheet({
+  required BuildContext context,
+  required List<ContactModel> contacts,
+  required Set<int> addedContactIds,
+}) {
+  return showModalBottomSheet<GroupParticipantPickerResult>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (_) => PersonPickerSheet(
+      contacts: contacts,
+      addedGroupContactIds: addedContactIds,
+    ),
+  );
+}
+
 class PersonPickerSheet extends StatefulWidget {
   final List<ContactModel> contacts;
   final ContactModel? selectedContact;
   final String? manualName;
   final String? manualPhone;
+  final Set<int>? addedGroupContactIds;
 
   const PersonPickerSheet({
     super.key,
@@ -53,6 +80,7 @@ class PersonPickerSheet extends StatefulWidget {
     this.selectedContact,
     this.manualName,
     this.manualPhone,
+    this.addedGroupContactIds,
   });
 
   @override
@@ -65,6 +93,10 @@ class _PersonPickerSheetState extends State<PersonPickerSheet> {
   late final TextEditingController _manualPhoneController;
   _PersonPickerMode _mode = _PersonPickerMode.people;
   String _manualError = '';
+  final Set<int> _selectedGroupContactIds = {};
+  bool _sourceSwitchBlocked = false;
+
+  bool get _isGroupMode => widget.addedGroupContactIds != null;
 
   @override
   void initState() {
@@ -89,9 +121,18 @@ class _PersonPickerSheetState extends State<PersonPickerSheet> {
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final colorScheme = Theme.of(context).colorScheme;
     final isPeopleMode = _mode == _PersonPickerMode.people;
-    final peopleHeight = (screenHeight - bottomInset - 28)
-        .clamp(screenHeight * 0.56, screenHeight * 0.78)
+    final needsMoreListSpace =
+        _isGroupMode &&
+        (screenHeight < 700 || MediaQuery.textScalerOf(context).scale(12) > 17);
+    final availableHeight = (screenHeight - bottomInset - 28)
+        .clamp(0.0, screenHeight)
         .toDouble();
+    final preferredHeight = screenHeight * (needsMoreListSpace ? 0.94 : 0.78);
+    final peopleHeight = _isGroupMode
+        ? availableHeight.clamp(0.0, preferredHeight).toDouble()
+        : availableHeight
+              .clamp(screenHeight * 0.56, preferredHeight)
+              .toDouble();
     final query = _searchController.text.trim().toLowerCase();
     final filteredContacts = widget.contacts.where((contact) {
       if (query.isEmpty) return true;
@@ -100,32 +141,77 @@ class _PersonPickerSheetState extends State<PersonPickerSheet> {
       return nameMatch || phoneMatch;
     }).toList();
 
+    Widget searchField() => CustomTextField(
+      controller: _searchController,
+      labelText: tr.search,
+      hintText: tr.searchContactsByNameOrPhone,
+      prefixIcon: Icons.search_rounded,
+      isDense: true,
+      onChanged: (_) => setState(() {}),
+    );
+
+    Widget contactResults() => _buildContactResults(
+      context,
+      tr,
+      filteredContacts,
+      fillAvailable: true,
+    );
+
+    final compactKeyboardLayout = _isGroupMode && peopleHeight < 500;
     final child = isPeopleMode
         ? SizedBox(
             height: peopleHeight,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                ..._buildSheetHeader(context, tr, colorScheme),
-                CustomTextField(
-                  controller: _searchController,
-                  labelText: tr.search,
-                  hintText: tr.searchContactsByNameOrPhone,
-                  prefixIcon: Icons.search_rounded,
-                  isDense: true,
-                  onChanged: (_) => setState(() {}),
-                ),
-                const SizedBox(height: 10),
-                Expanded(
-                  child: _buildContactResults(
-                    context,
-                    tr,
-                    filteredContacts,
-                    fillAvailable: true,
+            child: compactKeyboardLayout
+                ? peopleHeight < 270
+                      ? SingleChildScrollView(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              ..._buildSheetHeader(context, tr, colorScheme),
+                              searchField(),
+                              const SizedBox(height: 10),
+                              SizedBox(height: 220, child: contactResults()),
+                              _buildGroupSelectionFooter(tr, colorScheme),
+                            ],
+                          ),
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: SingleChildScrollView(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    ..._buildSheetHeader(
+                                      context,
+                                      tr,
+                                      colorScheme,
+                                    ),
+                                    searchField(),
+                                    const SizedBox(height: 10),
+                                    SizedBox(
+                                      height: 220,
+                                      child: contactResults(),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            _buildGroupSelectionFooter(tr, colorScheme),
+                          ],
+                        )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ..._buildSheetHeader(context, tr, colorScheme),
+                      searchField(),
+                      const SizedBox(height: 10),
+                      Expanded(child: contactResults()),
+                      if (_isGroupMode)
+                        _buildGroupSelectionFooter(tr, colorScheme),
+                    ],
                   ),
-                ),
-              ],
-            ),
           )
         : SingleChildScrollView(
             child: Column(
@@ -169,7 +255,7 @@ class _PersonPickerSheetState extends State<PersonPickerSheet> {
       ),
       const SizedBox(height: 14),
       Text(
-        tr.selectContactRequired,
+        _isGroupMode ? tr.addParticipants : tr.selectContactRequired,
         style: Theme.of(
           context,
         ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
@@ -197,7 +283,10 @@ class _PersonPickerSheetState extends State<PersonPickerSheet> {
             icon: Icons.contacts_outlined,
             label: tr.phoneContacts,
             isSelected: false,
-            onTap: _choosePhoneContact,
+            onTap: () {
+              if (_blockSourceSwitch()) return;
+              _choosePhoneContact();
+            },
           ),
         ),
         const SizedBox(width: 6),
@@ -206,10 +295,102 @@ class _PersonPickerSheetState extends State<PersonPickerSheet> {
             icon: Icons.edit_outlined,
             label: tr.manualEntry,
             isSelected: _mode == _PersonPickerMode.manual,
-            onTap: () => setState(() => _mode = _PersonPickerMode.manual),
+            onTap: () {
+              if (_blockSourceSwitch()) return;
+              setState(() => _mode = _PersonPickerMode.manual);
+            },
           ),
         ),
       ],
+    );
+  }
+
+  bool _blockSourceSwitch() {
+    if (!_isGroupMode || _selectedGroupContactIds.isEmpty) return false;
+    setState(() => _sourceSwitchBlocked = true);
+    return true;
+  }
+
+  Widget _buildGroupSelectionFooter(
+    AppLocalizations tr,
+    ColorScheme colorScheme,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_sourceSwitchBlocked) ...[
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                tr.addOrClearSelectedPeopleFirst,
+                style: TextStyle(fontSize: 12, color: colorScheme.error),
+              ),
+            ),
+            const SizedBox(height: 6),
+          ],
+          _buildGroupSelectionActions(tr),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGroupSelectionActions(AppLocalizations tr) {
+    final clearButton = TextButton(
+      onPressed: _selectedGroupContactIds.isEmpty
+          ? null
+          : () => setState(() {
+              _selectedGroupContactIds.clear();
+              _sourceSwitchBlocked = false;
+            }),
+      child: Text(tr.clearSelection),
+    );
+    final addButton = FilledButton(
+      onPressed: _selectedGroupContactIds.isEmpty
+          ? null
+          : () {
+              final selected = widget.contacts
+                  .where(
+                    (contact) => _selectedGroupContactIds.contains(contact.id),
+                  )
+                  .toList();
+              Navigator.pop(
+                context,
+                GroupParticipantPickerResult(
+                  contacts: selected,
+                  isSavedPeopleBatch: true,
+                ),
+              );
+            },
+      child: Text(
+        tr.addSelectedPeople(_selectedGroupContactIds.length),
+        textAlign: TextAlign.center,
+      ),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final stacked =
+            constraints.maxWidth < 320 ||
+            MediaQuery.textScalerOf(context).scale(12) > 17;
+        if (stacked) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              addButton,
+              Align(alignment: Alignment.centerRight, child: clearButton),
+            ],
+          );
+        }
+        return Row(
+          children: [
+            clearButton,
+            const SizedBox(width: 8),
+            Expanded(child: addButton),
+          ],
+        );
+      },
     );
   }
 
@@ -325,16 +506,41 @@ class _PersonPickerSheetState extends State<PersonPickerSheet> {
         }
 
         final contact = filteredContacts[index];
-        final isSelected =
-            widget.selectedContact?.id != null &&
-            widget.selectedContact?.id == contact.id;
-        return _PersonSheetContactTile(
+        final isAdded =
+            _isGroupMode &&
+            contact.id != null &&
+            widget.addedGroupContactIds!.contains(contact.id);
+        final isSelected = _isGroupMode
+            ? contact.id != null &&
+                  _selectedGroupContactIds.contains(contact.id)
+            : widget.selectedContact?.id != null &&
+                  widget.selectedContact?.id == contact.id;
+        final tile = _PersonSheetContactTile(
           contact: contact,
           isSelected: isSelected,
-          onTap: () => Navigator.pop(
-            context,
-            PersonPickerResult(contact: contact, isManual: false),
-          ),
+          isAdded: isAdded,
+          onTap: isAdded || (_isGroupMode && contact.id == null)
+              ? null
+              : _isGroupMode
+              ? () => setState(() {
+                  if (!_selectedGroupContactIds.add(contact.id!)) {
+                    _selectedGroupContactIds.remove(contact.id);
+                  }
+                  _sourceSwitchBlocked = false;
+                })
+              : () => Navigator.pop(
+                  context,
+                  PersonPickerResult(contact: contact, isManual: false),
+                ),
+        );
+        if (!_isGroupMode) return tile;
+        return Semantics(
+          container: true,
+          button: true,
+          selected: isSelected || isAdded,
+          enabled: !isAdded && contact.id != null,
+          label: isAdded ? '${contact.name}, ${tr.added}' : contact.name,
+          child: ExcludeSemantics(child: tile),
         );
       },
     );
@@ -370,10 +576,7 @@ class _PersonPickerSheetState extends State<PersonPickerSheet> {
       if (!mounted) return;
     }
 
-    Navigator.pop(
-      context,
-      PersonPickerResult(contact: contactToReturn, isManual: false),
-    );
+    _returnSingleContact(contactToReturn, isManual: false);
   }
 
   Future<void> _saveManual() async {
@@ -400,17 +603,28 @@ class _PersonPickerSheetState extends State<PersonPickerSheet> {
     );
     if (!mounted) return;
     if (existingContact != null) {
-      Navigator.pop(
-        context,
-        PersonPickerResult(contact: existingContact, isManual: false),
-      );
+      _returnSingleContact(existingContact, isManual: false);
       return;
     }
 
-    Navigator.pop(
-      context,
-      PersonPickerResult(contact: manualContact, isManual: true),
-    );
+    _returnSingleContact(manualContact, isManual: true);
+  }
+
+  void _returnSingleContact(ContactModel contact, {required bool isManual}) {
+    if (_isGroupMode) {
+      Navigator.pop(
+        context,
+        GroupParticipantPickerResult(
+          contacts: [contact],
+          isSavedPeopleBatch: false,
+        ),
+      );
+    } else {
+      Navigator.pop(
+        context,
+        PersonPickerResult(contact: contact, isManual: isManual),
+      );
+    }
   }
 
   Future<ContactModel?> _resolveExistingContactFor(
@@ -572,23 +786,25 @@ class _PersonSourceButton extends StatelessWidget {
 class _PersonSheetContactTile extends StatelessWidget {
   final ContactModel contact;
   final bool isSelected;
-  final VoidCallback onTap;
+  final bool isAdded;
+  final VoidCallback? onTap;
 
   const _PersonSheetContactTile({
     required this.contact,
     required this.isSelected,
+    this.isAdded = false,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final borderColor = isSelected
+    final borderColor = isSelected || isAdded
         ? colorScheme.primary.withValues(alpha: 0.45)
         : colorScheme.outlineVariant.withValues(alpha: 0.55);
 
     return Material(
-      color: isSelected
+      color: isSelected || isAdded
           ? colorScheme.primary.withValues(alpha: 0.08)
           : colorScheme.surface,
       clipBehavior: Clip.antiAlias,
@@ -635,12 +851,23 @@ class _PersonSheetContactTile extends StatelessWidget {
                   ],
                 ),
               ),
+              if (isAdded) ...[
+                Text(
+                  AppLocalizations.of(context)!.added,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: colorScheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 5),
+              ],
               Icon(
-                isSelected
+                isSelected || isAdded
                     ? Icons.check_circle_rounded
                     : Icons.chevron_right_rounded,
-                size: isSelected ? 18 : 17,
-                color: isSelected
+                size: isSelected || isAdded ? 18 : 17,
+                color: isSelected || isAdded
                     ? colorScheme.primary
                     : colorScheme.onSurfaceVariant,
               ),

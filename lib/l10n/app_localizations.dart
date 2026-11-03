@@ -1978,6 +1978,24 @@ abstract class AppLocalizations {
   /// **'Add Participants'**
   String get addParticipants;
 
+  /// No description provided for @addSelectedPeople.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Add 1 person} other{Add {count} people}}'**
+  String addSelectedPeople(int count);
+
+  /// No description provided for @clearSelection.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear selection'**
+  String get clearSelection;
+
+  /// No description provided for @addOrClearSelectedPeopleFirst.
+  ///
+  /// In en, this message translates to:
+  /// **'Add or clear selected people before switching sources.'**
+  String get addOrClearSelectedPeopleFirst;
+
   /// No description provided for @participants.
   ///
   /// In en, this message translates to:
@@ -2438,6 +2456,72 @@ abstract class AppLocalizations {
   /// **'Add one or more bills that belong to this group expense'**
   String get splitBillsHelp;
 
+  /// No description provided for @splitAmong.
+  ///
+  /// In en, this message translates to:
+  /// **'Split among'**
+  String get splitAmong;
+
+  /// No description provided for @sharingPeople.
+  ///
+  /// In en, this message translates to:
+  /// **'Sharing: {names}'**
+  String sharingPeople(Object names);
+
+  /// No description provided for @removePersonFromGroup.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove {name}'**
+  String removePersonFromGroup(Object name);
+
+  /// No description provided for @removeBill.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove bill {name}'**
+  String removeBill(Object name);
+
+  /// No description provided for @reviewBillsFirst.
+  ///
+  /// In en, this message translates to:
+  /// **'Review bills first'**
+  String get reviewBillsFirst;
+
+  /// No description provided for @reviewBillsForPerson.
+  ///
+  /// In en, this message translates to:
+  /// **'Update these bills before removing {name}: {bills}'**
+  String reviewBillsForPerson(Object name, Object bills);
+
+  /// No description provided for @chooseBillSharer.
+  ///
+  /// In en, this message translates to:
+  /// **'Select at least one person for this bill'**
+  String get chooseBillSharer;
+
+  /// No description provided for @invalidBillShares.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter valid shares with up to two decimals'**
+  String get invalidBillShares;
+
+  /// No description provided for @billSharesMustMatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Shares must add up to the bill amount'**
+  String get billSharesMustMatch;
+
+  /// No description provided for @personBillShare.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} share'**
+  String personBillShare(Object name);
+
+  /// No description provided for @saveGroupExpenseFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save group expense'**
+  String get saveGroupExpenseFailed;
+
   /// No description provided for @addBill.
   ///
   /// In en, this message translates to:
@@ -2485,6 +2569,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Paid by'**
   String get paidBy;
+
+  /// No description provided for @paymentLeft.
+  ///
+  /// In en, this message translates to:
+  /// **'Left {amount}'**
+  String paymentLeft(Object amount);
+
+  /// No description provided for @paymentOverBy.
+  ///
+  /// In en, this message translates to:
+  /// **'Over by {amount}'**
+  String paymentOverBy(Object amount);
 
   /// No description provided for @paidByMe.
   ///

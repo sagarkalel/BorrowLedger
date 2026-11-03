@@ -200,18 +200,20 @@ Bills:
 - Each bill can be paid by the user or by one of the added participants.
 - Multiple bills can be added, such as hotel, dinner, and fuel.
 - The bill list is the source for the total amount and who paid what.
+- New group expenses allocate each bill to a selected subset of the user and group contacts. The payer is independent of the sharers. Each bill can split equally or accept exact manual shares; participant totals are the sum of their bill shares.
+- The first new bill uses the group expense title as its initial name. Later bills start with a blank name.
 
 Participants:
 
 - At least one participant is required.
 - Participants are selected from contacts.
 - Duplicate participant contacts are prevented.
-- The participant card shows their share and the amount they paid during the bill.
+- New group expenses show compact participant avatars before the bills and combined shares below them. Existing legacy expenses retain their saved participant totals.
 
 Split method:
 
-- **Split equally**: each participant gets an equal share; the user's share is the remaining share of the total.
-- Manual mode: participant shares can be entered individually; the user's share is total minus participant shares.
+- New group expenses have an equal/manual switch on each bill. Equal mode divides that bill among its selected people; manual mode accepts each selected person's amount, including the user.
+- Existing group expenses retain their saved group-level participant shares in legacy mode. They are not converted to bill allocations during database upgrade or backup import.
 
 Settlement-route option:
 
@@ -223,7 +225,7 @@ Validation requires:
 - At least one participant.
 - At least one bill.
 - Total paid across the user and participants must exactly cover the bill total.
-- Manual participant shares cannot exceed the total.
+- Each new bill has at least one sharer, and its manual shares must sum exactly to that bill's amount.
 
 This feature is therefore best understood as **group expense allocation and settlement**, not merely “someone paid for me.” It can represent the user's example, but it is heavier than necessary for a single friend and a single personal payment.
 
@@ -312,6 +314,7 @@ Tables:
 
 - `split_expenses`: title, total amount, amount paid by user, status, settlement route, mediator, timestamps.
 - `split_bills`: bill title, amount, payer, date, note.
+- `split_bill_shares`: exact bill allocations in paise for the user or a contact. New bills also store their equal/manual and Everyone-selection settings.
 - `split_participants`: contact, share amount, amount paid during the bill, later paid amount, status.
 
 Models:

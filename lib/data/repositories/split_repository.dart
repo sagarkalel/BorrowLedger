@@ -1,4 +1,5 @@
 import 'package:borrow_ledger/core/constants/app_constants.dart';
+import 'package:borrow_ledger/core/utils/split_bill_allocation.dart';
 import 'package:borrow_ledger/core/utils/split_settlement_calculator.dart';
 import 'package:borrow_ledger/data/models/split_model.dart';
 import 'package:borrow_ledger/data/repositories/split_transaction_sync_helper.dart';
@@ -20,6 +21,11 @@ class SplitRepository {
 
   // Create a new split expense
   Future<int> createSplitExpense(SplitExpenseModel split) async {
+    if (split.allocationMode == SplitExpenseModel.perBillAllocation) {
+      throw StateError(
+        'Per-bill expenses require participants and bill shares.',
+      );
+    }
     return _dbHelper.transaction((txn) async {
       final splitToSave = _splitWithTotalsFromBills(split, split.bills);
       final splitId = await txn.insert('split_expenses', splitToSave.toMap());
@@ -43,10 +49,19 @@ class SplitRepository {
   ]) {
     return _dbHelper.transaction((txn) async {
       final explicitBills = bills ?? split.bills;
+      if (split.allocationMode == SplitExpenseModel.perBillAllocation) {
+        SplitBillAllocation.validateBills(explicitBills ?? [], participants);
+      }
       final splitToSave = _splitWithTotalsFromBills(split, explicitBills);
-      final participantsToSave = explicitBills == null
+      var participantsToSave = explicitBills == null
           ? participants
           : _participantsWithExpensePaidFromBills(participants, explicitBills);
+      if (split.allocationMode == SplitExpenseModel.perBillAllocation) {
+        participantsToSave = _participantsWithSharesFromBills(
+          participantsToSave,
+          explicitBills!,
+        );
+      }
       final splitId = await txn.insert('split_expenses', splitToSave.toMap());
 
       for (final participant in participantsToSave) {
@@ -259,7 +274,9 @@ class SplitRepository {
       [splitId],
     );
 
-    return maps.map((map) => SplitBillModel.fromMap(map)).toList();
+    return _loadSharesForBills(
+      maps.map((map) => SplitBillModel.fromMap(map)).toList(),
+    );
   }
 
   // Get splits by status (with pagination)
@@ -392,13 +409,46 @@ class SplitRepository {
       ORDER BY sb.split_id ASC, sb.date ASC, sb.id ASC
     ''', splitIds);
 
+    final bills = await _loadSharesForBills(
+      maps.map((map) => SplitBillModel.fromMap(map)).toList(),
+    );
     final grouped = <int, List<SplitBillModel>>{};
-    for (final map in maps) {
-      final bill = SplitBillModel.fromMap(map);
+    for (final bill in bills) {
       grouped.putIfAbsent(bill.splitId, () => []).add(bill);
     }
 
     return grouped;
+  }
+
+  Future<List<SplitBillModel>> _loadSharesForBills(
+    List<SplitBillModel> bills,
+  ) async {
+    final ids = bills.map((bill) => bill.id).whereType<int>().toList();
+    if (ids.isEmpty) return bills;
+    final byBill = <int, List<SplitBillShareModel>>{};
+    for (var start = 0; start < ids.length; start += 500) {
+      final chunk = ids.skip(start).take(500).toList();
+      final placeholders = List.filled(chunk.length, '?').join(', ');
+      final rows = await _dbHelper.rawQuery('''
+      SELECT bill_id, contact_id, amount_paise
+      FROM split_bill_shares
+      WHERE bill_id IN ($placeholders)
+      ORDER BY id ASC
+    ''', chunk);
+      for (final row in rows) {
+        byBill
+            .putIfAbsent(row['bill_id'] as int, () => [])
+            .add(
+              SplitBillShareModel(
+                contactId: row['contact_id'] as int?,
+                amountPaise: row['amount_paise'] as int,
+              ),
+            );
+      }
+    }
+    return bills
+        .map((bill) => bill.copyWith(shares: byBill[bill.id] ?? []))
+        .toList();
   }
 
   SplitExpenseModel _splitWithTotalsFromBills(
@@ -407,11 +457,31 @@ class SplitRepository {
   ) {
     if (bills == null || bills.isEmpty) return split;
 
-    final totalAmount = bills.fold<double>(0, (sum, bill) => sum + bill.amount);
-    final paidByUser = bills.fold<double>(
-      0,
-      (sum, bill) => bill.paidByUser ? sum + bill.amount : sum,
-    );
+    final totalAmount =
+        split.allocationMode == SplitExpenseModel.perBillAllocation
+        ? SplitBillAllocation.toRupees(
+            bills.fold<int>(
+              0,
+              (sum, bill) => sum + SplitBillAllocation.toPaise(bill.amount),
+            ),
+          )
+        : bills.fold<double>(0, (sum, bill) => sum + bill.amount);
+    final paidByUser =
+        split.allocationMode == SplitExpenseModel.perBillAllocation
+        ? SplitBillAllocation.toRupees(
+            bills.fold<int>(
+              0,
+              (sum, bill) =>
+                  sum +
+                  (bill.paidByUser
+                      ? SplitBillAllocation.toPaise(bill.amount)
+                      : 0),
+            ),
+          )
+        : bills.fold<double>(
+            0,
+            (sum, bill) => bill.paidByUser ? sum + bill.amount : sum,
+          );
 
     return split.copyWith(totalAmount: totalAmount, paidByUser: paidByUser);
   }
@@ -439,6 +509,31 @@ class SplitRepository {
           ),
         )
         .toList(growable: false);
+  }
+
+  List<SplitParticipantModel> _participantsWithSharesFromBills(
+    List<SplitParticipantModel> participants,
+    List<SplitBillModel> bills,
+  ) {
+    final totals = SplitBillAllocation.contactTotals(bills);
+    return participants.map((participant) {
+      final shareAmount = SplitBillAllocation.toRupees(
+        totals[participant.contactId] ?? 0,
+      );
+      final due = (shareAmount - participant.expensePaid).abs();
+      if (participant.paid < 0 ||
+          participant.paid > due + SplitSettlementCalculator.tolerance) {
+        throw const FormatException('A saved payment exceeds the new balance.');
+      }
+      return participant.copyWith(
+        shareAmount: shareAmount,
+        status:
+            due <= SplitSettlementCalculator.tolerance ||
+                participant.paid >= due - SplitSettlementCalculator.tolerance
+            ? AppConstants.statusPaid
+            : AppConstants.statusPending,
+      );
+    }).toList();
   }
 
   List<SplitBillModel> _billsForSplit(
@@ -536,65 +631,30 @@ class SplitRepository {
     );
 
     for (final bill in bills) {
-      await txn.insert('split_bills', bill.copyWith(splitId: splitId).toMap());
+      final billId = await txn.insert(
+        'split_bills',
+        bill.copyWith(splitId: splitId).toMap(),
+      );
+      for (final share in bill.shares) {
+        await txn.insert('split_bill_shares', {
+          'bill_id': billId,
+          'contact_id': share.contactId,
+          'amount_paise': share.amountPaise,
+        });
+      }
     }
   }
 
   // Update split expense
   Future<int> updateSplitExpense(SplitExpenseModel split) async {
+    if (split.allocationMode == SplitExpenseModel.perBillAllocation) {
+      throw StateError('Use the full bill update for per-bill expenses.');
+    }
     final splitId = split.id;
     if (splitId == null) return 0;
-
-    return _dbHelper.transaction((txn) async {
-      final participants = await _getParticipantsBySplitIdInTransaction(
-        txn,
-        splitId,
-      );
-      final participantsToSave = split.bills == null
-          ? participants
-          : _participantsWithExpensePaidFromBills(participants, split.bills!);
-      final splitToSave = _splitWithTotalsFromBills(split, split.bills);
-      final updatedAt = DateTime.now();
-      final result = await txn.update(
-        'split_expenses',
-        splitToSave.copyWith(updatedAt: updatedAt).toMap(),
-        where: 'id = ?',
-        whereArgs: [splitId],
-      );
-
-      await _replaceBillsInTransaction(
-        txn,
-        splitId,
-        _billsForSplit(
-          splitToSave.copyWith(id: splitId, updatedAt: updatedAt),
-          participantsToSave,
-          split.bills,
-        ),
-      );
-      if (split.bills != null) {
-        for (final participant in participantsToSave) {
-          final amountToSettle =
-              (participant.shareAmount - participant.expensePaid).abs();
-          final isSettled =
-              amountToSettle <= SplitSettlementCalculator.tolerance ||
-              participant.paid >= amountToSettle;
-          await txn.update(
-            'split_participants',
-            {
-              'expense_paid': participant.expensePaid,
-              'status': isSettled
-                  ? AppConstants.statusPaid
-                  : AppConstants.statusPending,
-            },
-            where: 'id = ?',
-            whereArgs: [participant.id],
-          );
-        }
-      }
-      await _syncSplitTransactionsInTransaction(txn, splitId);
-
-      return result;
-    });
+    final participants = await getParticipantsBySplitId(splitId);
+    await updateSplitWithParticipants(split, participants, split.bills);
+    return 1;
   }
 
   Future<void> updateSplitWithParticipants(
@@ -604,6 +664,10 @@ class SplitRepository {
   ]) async {
     final splitId = split.id;
     if (splitId == null) return;
+    if (split.allocationMode == SplitExpenseModel.perBillAllocation &&
+        (participants == null || bills == null)) {
+      throw StateError('Per-bill updates require all participants and bills.');
+    }
 
     await _dbHelper.transaction((txn) async {
       final existingParticipants = participants == null
@@ -611,13 +675,78 @@ class SplitRepository {
           : null;
       final participantsSource = participants ?? existingParticipants ?? [];
       final explicitBills = bills ?? split.bills;
+      final oldSplit = await _getSplitByIdInTransaction(txn, splitId);
+      if (oldSplit == null) throw StateError('Group expense no longer exists.');
+      if (oldSplit.allocationMode != split.allocationMode) {
+        throw StateError(
+          'Existing group expense allocation cannot be converted.',
+        );
+      }
+      if (split.allocationMode == SplitExpenseModel.perBillAllocation) {
+        SplitBillAllocation.validateBills(
+          explicitBills ?? [],
+          participantsSource,
+        );
+      }
       final splitToSave = _splitWithTotalsFromBills(split, explicitBills);
-      final participantsToSave = explicitBills == null
+      var participantsToSave = explicitBills == null
           ? participantsSource
           : _participantsWithExpensePaidFromBills(
               participantsSource,
               explicitBills,
             );
+      if (split.allocationMode == SplitExpenseModel.perBillAllocation) {
+        participantsToSave = _participantsWithSharesFromBills(
+          participantsToSave,
+          explicitBills!,
+        );
+      }
+
+      final oldParticipants = await _getParticipantsBySplitIdInTransaction(
+        txn,
+        splitId,
+      );
+      final hasPayments = oldParticipants.any((p) => p.paid > 0);
+      final effects = await txn.query(
+        'contact_settlement_effects',
+        columns: ['id'],
+        where: 'split_id = ?',
+        whereArgs: [splitId],
+        limit: 1,
+      );
+      if (hasPayments ||
+          effects.isNotEmpty ||
+          oldSplit.status == AppConstants.statusSettled) {
+        final metadataOnly = await _isMetadataOnlyUpdate(
+          txn,
+          oldSplit,
+          oldParticipants,
+          splitToSave,
+          participantsToSave,
+          explicitBills,
+        );
+        if (!metadataOnly) {
+          throw StateError('Bills cannot be changed after settlement.');
+        }
+        final updatedAt = DateTime.now().toIso8601String();
+        await txn.update(
+          'split_expenses',
+          {
+            'title': split.title,
+            'description': split.description,
+            'updated_at': updatedAt,
+          },
+          where: 'id = ?',
+          whereArgs: [splitId],
+        );
+        await txn.update(
+          'transactions',
+          {'description': 'Split: ${split.title}', 'updated_at': updatedAt},
+          where: 'source_type = ? AND source_id = ?',
+          whereArgs: [AppConstants.sourceTypeSplit, splitId],
+        );
+        return;
+      }
 
       final updatedAt = DateTime.now();
       await txn.update(
@@ -628,17 +757,32 @@ class SplitRepository {
       );
 
       if (participants != null) {
-        await txn.delete(
-          'split_participants',
-          where: 'split_id = ?',
-          whereArgs: [splitId],
-        );
-
+        final oldByContact = {for (final p in oldParticipants) p.contactId: p};
+        final newContacts = participantsToSave.map((p) => p.contactId).toSet();
+        for (final old in oldParticipants) {
+          if (!newContacts.contains(old.contactId)) {
+            await txn.delete(
+              'split_participants',
+              where: 'id = ?',
+              whereArgs: [old.id],
+            );
+          }
+        }
         for (final participant in participantsToSave) {
-          await txn.insert(
-            'split_participants',
-            participant.copyWith(splitId: splitId).toMap(),
-          );
+          final existing = oldByContact[participant.contactId];
+          final mapped = participant
+              .copyWith(id: existing?.id, splitId: splitId)
+              .toMap();
+          if (existing == null) {
+            await txn.insert('split_participants', mapped);
+          } else {
+            await txn.update(
+              'split_participants',
+              mapped,
+              where: 'id = ?',
+              whereArgs: [existing.id],
+            );
+          }
         }
       }
 
@@ -654,6 +798,74 @@ class SplitRepository {
 
       await _syncSplitTransactionsInTransaction(txn, splitId);
     });
+  }
+
+  Future<bool> _isMetadataOnlyUpdate(
+    sqflite.Transaction txn,
+    SplitExpenseModel oldSplit,
+    List<SplitParticipantModel> oldParticipants,
+    SplitExpenseModel incoming,
+    List<SplitParticipantModel> newParticipants,
+    List<SplitBillModel>? newBills,
+  ) async {
+    if (oldSplit.id == null ||
+        (oldSplit.totalAmount - incoming.totalAmount).abs() > 0.000001 ||
+        (oldSplit.paidByUser - incoming.paidByUser).abs() > 0.000001 ||
+        oldSplit.date != incoming.date ||
+        oldSplit.settlementRouteMode != incoming.settlementRouteMode ||
+        oldSplit.settlementMediatorContactId !=
+            incoming.settlementMediatorContactId ||
+        oldParticipants.length != newParticipants.length) {
+      return false;
+    }
+    final oldByContact = {for (final p in oldParticipants) p.contactId: p};
+    for (final participant in newParticipants) {
+      final old = oldByContact[participant.contactId];
+      if (old == null ||
+          (old.shareAmount - participant.shareAmount).abs() > 0.000001 ||
+          (old.expensePaid - participant.expensePaid).abs() > 0.000001 ||
+          (old.paid - participant.paid).abs() > 0.000001) {
+        return false;
+      }
+    }
+    if (newBills == null) return true;
+    final oldRows = await txn.query(
+      'split_bills',
+      where: 'split_id = ?',
+      whereArgs: [oldSplit.id],
+    );
+    if (oldRows.length != newBills.length) return false;
+    final oldById = {
+      for (final row in oldRows) row['id'] as int: SplitBillModel.fromMap(row),
+    };
+    for (final bill in newBills) {
+      final old = oldById[bill.id];
+      if (old == null ||
+          old.title != bill.title ||
+          old.note != bill.note ||
+          old.date != bill.date ||
+          (old.amount - bill.amount).abs() > 0.000001 ||
+          old.paidByUser != bill.paidByUser ||
+          old.paidByContactId != bill.paidByContactId ||
+          old.splitEqually != bill.splitEqually ||
+          old.everyoneSelection != bill.everyoneSelection) {
+        return false;
+      }
+      final oldShares = await txn.query(
+        'split_bill_shares',
+        where: 'bill_id = ?',
+        whereArgs: [old.id],
+      );
+      if (oldShares.length != bill.shares.length) return false;
+      final amounts = {
+        for (final row in oldShares)
+          row['contact_id'] as int?: row['amount_paise'] as int,
+      };
+      for (final share in bill.shares) {
+        if (amounts[share.contactId] != share.amountPaise) return false;
+      }
+    }
+    return true;
   }
 
   // Update participant
@@ -869,33 +1081,16 @@ class SplitRepository {
     int splitId,
     List<SplitParticipantModel> participants,
   ) async {
-    await _dbHelper.transaction((txn) async {
-      final split = await _getSplitByIdInTransaction(txn, splitId);
-      if (split == null) return;
-
-      // Delete existing participants
-      await txn.delete(
-        'split_participants',
-        where: 'split_id = ?',
-        whereArgs: [splitId],
-      );
-
-      // Insert new participants
-      for (var participant in participants) {
-        await txn.insert(
-          'split_participants',
-          participant.copyWith(splitId: splitId).toMap(),
-        );
-      }
-
-      await _replaceBillsInTransaction(
-        txn,
-        splitId,
-        _fallbackBillsForSplit(split, participants),
-      );
-
-      await _syncSplitTransactionsInTransaction(txn, splitId);
-    });
+    final split = await getSplitById(splitId);
+    if (split == null) return;
+    if (split.allocationMode == SplitExpenseModel.perBillAllocation) {
+      throw StateError('Per-bill expenses require a full bill update.');
+    }
+    await updateSplitWithParticipants(
+      split,
+      participants,
+      _fallbackBillsForSplit(split, participants),
+    );
   }
 
   // Get recent splits

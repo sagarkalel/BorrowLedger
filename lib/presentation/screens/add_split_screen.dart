@@ -1,5 +1,6 @@
 import 'package:borrow_ledger/core/constants/app_functions.dart';
 import 'package:borrow_ledger/core/utils/currency_formatter.dart';
+import 'package:borrow_ledger/core/utils/split_bill_allocation.dart';
 import 'package:borrow_ledger/core/utils/form_input_utils.dart';
 import 'package:borrow_ledger/core/utils/split_settlement_calculator.dart';
 import 'package:borrow_ledger/data/models/split_model.dart';
@@ -20,6 +21,7 @@ import '../widgets/app_dialog_components.dart';
 import '../widgets/app_list_avatar.dart';
 import '../widgets/app_pill_badge.dart';
 import '../widgets/custom_text_field.dart';
+import '../widgets/group_payment_coverage_summary.dart';
 import '../widgets/person_picker_sheet.dart';
 import '../widgets/split_user_share_summary.dart';
 
@@ -54,6 +56,10 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
   final List<ParticipantData> _participants = [];
   final List<BillData> _bills = [];
   bool _splitEqually = true;
+  bool _saving = false;
+  bool get _isPerBill =>
+      widget.split == null ||
+      widget.split!.allocationMode == SplitExpenseModel.perBillAllocation;
   String _settlementRouteMode = AppConstants.splitRouteOptimized;
   int? _settlementMediatorContactId;
 
@@ -68,6 +74,7 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
       _selectedDate = widget.split!.date;
       _settlementRouteMode = widget.split!.settlementRouteMode;
       _settlementMediatorContactId = widget.split!.settlementMediatorContactId;
+      if (!_isPerBill) _splitEqually = false;
 
       // Load participants
       if (widget.split!.participants != null) {
@@ -77,6 +84,7 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
               contact: ContactModel(
                 id: p.contactId,
                 name: p.contactName ?? '-',
+                avatar: p.contactAvatar,
               ),
               shareAmount: p.shareAmount,
               expensePaid: p.expensePaid,
@@ -150,6 +158,9 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
             paidByContact: paidByContact,
             date: bill.date,
             note: bill.note,
+            splitEqually: bill.splitEqually,
+            everyoneSelection: bill.everyoneSelection,
+            shares: bill.shares,
           );
         }),
       );
@@ -221,7 +232,7 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
       bottomNavigationBar: SafeArea(
         minimum: const EdgeInsets.fromLTRB(10, 8, 10, 10),
         child: FilledButton(
-          onPressed: _saveSplit,
+          onPressed: _saving ? null : _saveSplit,
           child: Text(isEditing ? tr.updateSplit : tr.createSplit),
         ),
       ),
@@ -314,115 +325,121 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
               ),
               const SizedBox(height: 9),
 
-              _buildBillsSection(context, tr),
-              const SizedBox(height: 9),
-
-              _buildComposerSection(
-                context,
-                icon: Icons.calculate_rounded,
-                title: tr.splitMethod,
-                child: _buildCompactSwitchRow(
-                  title: tr.splitEqually,
-                  subtitle: tr.divideAmountEvenlyAmongAll,
-                  value: _splitEqually,
-                  onChanged: (value) {
-                    setState(() {
-                      _splitEqually = value;
-                      if (value) {
-                        _calculateShares();
-                      }
-                    });
-                  },
-                ),
-              ),
-              const SizedBox(height: 9),
-
-              _buildParticipantsHeader(context, tr),
-              const SizedBox(height: 6),
-
-              // Participants list or empty state
-              if (_participants.isEmpty)
-                AppDialogNotice(
-                  color: AppTheme.warningColor,
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.group_add_rounded,
-                        size: 20,
-                        color: AppTheme.warningColor,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              tr.noParticipantsAdded,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: Theme.of(context).colorScheme.onSurface,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              tr.addAtLeastOnePerson,
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+              if (_isPerBill) ...[
+                _buildCompactPeopleSection(tr),
+                const SizedBox(height: 9),
+                _buildBillsSection(context, tr),
+              ] else ...[
+                _buildBillsSection(context, tr),
+                const SizedBox(height: 9),
+                _buildComposerSection(
+                  context,
+                  icon: Icons.calculate_rounded,
+                  title: tr.splitMethod,
+                  child: _buildCompactSwitchRow(
+                    title: tr.splitEqually,
+                    subtitle: tr.divideAmountEvenlyAmongAll,
+                    value: _splitEqually,
+                    onChanged: (value) {
+                      setState(() {
+                        _splitEqually = value;
+                        if (value) _calculateShares();
+                      });
+                    },
                   ),
-                )
-              else
-                Column(
-                  children: [
-                    ListView.separated(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      itemCount: _participants.length,
-                      separatorBuilder: (context, index) =>
-                          const SizedBox(height: 5),
-                      itemBuilder: (context, index) {
-                        final participant = _participants[index];
-                        return _buildParticipantCard(
-                          participant,
-                          index,
-                          isDark,
-                        );
-                      },
-                    ),
-
-                    if (_participants.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      SplitUserShareSummary(
-                        title: tr.yourShare,
-                        amount: CurrencyFormatter.format(
-                          _calculateCurrentUserShare(),
+                ),
+                const SizedBox(height: 9),
+                _buildParticipantsHeader(context, tr),
+                const SizedBox(height: 6),
+                if (_participants.isEmpty)
+                  AppDialogNotice(
+                    color: AppTheme.warningColor,
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.group_add_rounded,
+                          size: 20,
+                          color: AppTheme.warningColor,
                         ),
-                        subtitle: _splitEqually
-                            ? '${tr.splitEqually} • ${_participants.length + 1} ${tr.peopleSmall}'
-                            : tr.yourCalculatedShareHelp(
-                                CurrencyFormatter.format(_totalAmount),
-                                CurrencyFormatter.format(
-                                  _calculateTotalShares(),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                tr.noParticipantsAdded,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurface,
                                 ),
                               ),
-                        color: Theme.of(context).colorScheme.secondary,
+                              const SizedBox(height: 2),
+                              Text(
+                                tr.addAtLeastOnePerson,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  Column(
+                    children: [
+                      ListView.separated(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        itemCount: _participants.length,
+                        separatorBuilder: (context, index) =>
+                            const SizedBox(height: 5),
+                        itemBuilder: (context, index) {
+                          final participant = _participants[index];
+                          return _buildParticipantCard(
+                            participant,
+                            index,
+                            isDark,
+                          );
+                        },
                       ),
+
+                      if (_participants.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        SplitUserShareSummary(
+                          title: tr.yourShare,
+                          amount: CurrencyFormatter.format(
+                            _calculateCurrentUserShare(),
+                          ),
+                          subtitle: _splitEqually
+                              ? '${tr.splitEqually} • ${_participants.length + 1} ${tr.peopleSmall}'
+                              : tr.yourCalculatedShareHelp(
+                                  CurrencyFormatter.format(_totalAmount),
+                                  CurrencyFormatter.format(
+                                    _calculateTotalShares(),
+                                  ),
+                                ),
+                          color: Theme.of(context).colorScheme.secondary,
+                        ),
+                      ],
                     ],
-                  ],
-                ),
+                  ),
+              ],
 
               if (_participants.isNotEmpty) ...[
                 const SizedBox(height: 7),
-                _buildPaymentCoverageSummary(context),
+                GroupPaymentCoverageSummary(
+                  totalAmount: _totalAmount,
+                  paidByUser: _paidByUser,
+                  paidByOthers: _totalPaidByParticipants,
+                ),
               ],
 
               if (_canUseSettlementRoute) ...[
@@ -480,12 +497,14 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
               child: Icon(icon, size: 12.5, color: accentColor),
             ),
             const SizedBox(width: 6),
-            Text(
-              title,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w800,
-                color: colorScheme.onSurface,
+            Expanded(
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: colorScheme.onSurface,
+                ),
               ),
             ),
           ],
@@ -520,7 +539,9 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
               ),
               const SizedBox(width: 8),
               FilledButton.icon(
-                onPressed: () => _showBillSheet(),
+                onPressed: _isPerBill && _participants.isEmpty
+                    ? null
+                    : () => _showBillSheet(),
                 icon: const Icon(Icons.add_rounded, size: 16),
                 label: Text(tr.addBill),
                 style: FilledButton.styleFrom(
@@ -570,20 +591,14 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
               ),
             )
           else ...[
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: _bills.length > 4 ? 260 : double.infinity,
-              ),
-              child: ListView.separated(
-                shrinkWrap: true,
-                physics: _bills.length > 4
-                    ? const BouncingScrollPhysics()
-                    : const NeverScrollableScrollPhysics(),
-                itemCount: _bills.length,
-                separatorBuilder: (context, index) => const SizedBox(height: 5),
-                itemBuilder: (context, index) =>
-                    _buildBillTile(_bills[index], index),
-              ),
+            ListView.separated(
+              key: const ValueKey('group-bills-list'),
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: _bills.length,
+              separatorBuilder: (context, index) => const SizedBox(height: 5),
+              itemBuilder: (context, index) =>
+                  _buildBillTile(_bills[index], index),
             ),
             const SizedBox(height: 7),
             _buildBillTotalSummary(context, tr),
@@ -599,6 +614,56 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
     final payerName = bill.paidByUser
         ? tr.you
         : (bill.paidByContact?.name ?? tr.unknown);
+    final payerText = '${tr.paidBy}: $payerName';
+    final amountText = CurrencyFormatter.format(bill.amount);
+    final sharingText = _isPerBill && bill.shares.isNotEmpty
+        ? tr.sharingPeople(
+            bill.shares
+                .map((share) {
+                  if (share.contactId == null) return tr.you;
+                  for (final participant in _participants) {
+                    if (participant.contact.id == share.contactId) {
+                      return participant.contact.name;
+                    }
+                  }
+                  return tr.unknown;
+                })
+                .join(', '),
+          )
+        : null;
+    final amountStyle = TextStyle(
+      fontSize: 13,
+      fontWeight: FontWeight.w800,
+      color: colorScheme.onSurface,
+    );
+    final secondaryStyle = TextStyle(
+      fontSize: 10,
+      color: colorScheme.onSurfaceVariant,
+      fontWeight: FontWeight.w500,
+    );
+    final sharingStyle = TextStyle(
+      fontSize: 10.5,
+      color: colorScheme.onSurfaceVariant,
+    );
+    final removeButton = IconButton(
+      key: ValueKey('remove-group-bill-$index'),
+      tooltip: tr.removeBill(bill.title),
+      icon: const Icon(Icons.close_rounded, size: 18),
+      color: colorScheme.error,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+      onPressed: () {
+        setState(() {
+          _bills.removeAt(index);
+          _syncParticipantPaymentsFromBills();
+          if (_isPerBill) {
+            _recalculatePerBillShares();
+          } else if (_splitEqually) {
+            _calculateShares();
+          }
+        });
+      },
+    );
 
     return Material(
       color: colorScheme.surface,
@@ -607,83 +672,103 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
         borderRadius: BorderRadius.circular(10),
         onTap: () => _showBillSheet(bill: bill, index: index),
         child: Container(
-          padding: const EdgeInsets.fromLTRB(9, 8, 6, 8),
+          padding: const EdgeInsets.fromLTRB(9, 4, 4, 4),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
               color: colorScheme.outlineVariant.withValues(alpha: 0.6),
             ),
           ),
-          child: Row(
-            children: [
-              Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(
-                  color: AppTheme.splitColor.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(9),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final amountPainter = TextPainter(
+                text: TextSpan(text: amountText, style: amountStyle),
+                textDirection: Directionality.of(context),
+                textScaler: MediaQuery.textScalerOf(context),
+                maxLines: 1,
+              )..layout();
+              final amountWidth = amountPainter.width;
+              amountPainter.dispose();
+              final contentWidth = constraints.maxWidth - 52;
+              final stacked =
+                  contentWidth < 248 ||
+                  MediaQuery.textScalerOf(context).scale(13) > 18 ||
+                  amountWidth > (contentWidth - 16) * 0.45;
+
+              Widget detailText(
+                String value,
+                TextStyle style, {
+                int? maxLines,
+              }) => Tooltip(
+                message: value,
+                child: Text(
+                  value,
+                  maxLines: maxLines,
+                  overflow: maxLines == null ? null : TextOverflow.ellipsis,
+                  style: style,
                 ),
-                child: const Icon(
-                  Icons.receipt_outlined,
-                  size: 16,
-                  color: AppTheme.splitColor,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      bill.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w800,
-                        color: colorScheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 1),
-                    Text(
-                      '${tr.paidBy}: $payerName',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: colorScheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                CurrencyFormatter.format(bill.amount),
-                style: TextStyle(
-                  fontSize: 13,
+              );
+
+              final title = detailText(
+                bill.title,
+                TextStyle(
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w800,
                   color: colorScheme.onSurface,
                 ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.close_rounded, size: 18),
-                color: colorScheme.error,
-                style: IconButton.styleFrom(
-                  padding: const EdgeInsets.all(4),
-                  minimumSize: const Size(30, 30),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                onPressed: () {
-                  setState(() {
-                    _bills.removeAt(index);
-                    _syncParticipantPaymentsFromBills();
-                    if (_splitEqually) _calculateShares();
-                  });
-                },
-              ),
-            ],
+                maxLines: 1,
+              );
+              final sharing = sharingText == null
+                  ? null
+                  : detailText(sharingText, sharingStyle, maxLines: 2);
+              final amount = Text(amountText, style: amountStyle);
+              final payer = detailText(payerText, secondaryStyle, maxLines: 1);
+              Widget identityRow() => Row(
+                children: [
+                  Flexible(flex: 3, child: title),
+                  const SizedBox(width: 4),
+                  ExcludeSemantics(
+                    child: Text(
+                      '·',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Flexible(flex: 2, child: payer),
+                ],
+              );
+
+              return Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (stacked) ...[
+                          identityRow(),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: amount,
+                          ),
+                        ] else
+                          identityRow(),
+                        if (sharing != null) ...[
+                          const SizedBox(height: 3),
+                          sharing,
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  amount,
+                  const SizedBox(width: 4),
+                  removeButton,
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -692,32 +777,91 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
 
   Widget _buildBillTotalSummary(BuildContext context, AppLocalizations tr) {
     final colorScheme = Theme.of(context).colorScheme;
+    final total = CurrencyFormatter.format(_totalAmount);
+    final amountStyle = TextStyle(
+      fontSize: 14,
+      fontWeight: FontWeight.w900,
+      color: colorScheme.onSurface,
+    );
 
     return AppDialogNotice(
       color: AppTheme.splitColor,
-      child: Row(
-        children: [
-          Icon(Icons.summarize_outlined, size: 18, color: AppTheme.splitColor),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Text(
-              tr.billsTotal,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w700,
-                color: colorScheme.onSurface,
-              ),
-            ),
-          ),
-          Text(
-            CurrencyFormatter.format(_totalAmount),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final amountPainter = TextPainter(
+            text: TextSpan(text: total, style: amountStyle),
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+            maxLines: 1,
+          )..layout();
+          final amountWidth = amountPainter.width;
+          amountPainter.dispose();
+          final label = Text(
+            tr.billsTotal,
             style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w900,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
               color: colorScheme.onSurface,
             ),
-          ),
-        ],
+          );
+          final leading = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.summarize_outlined,
+                size: 18,
+                color: AppTheme.splitColor,
+              ),
+              const SizedBox(width: 9),
+              label,
+            ],
+          );
+          final Widget totalRow;
+          if (amountWidth > constraints.maxWidth * 0.45) {
+            totalRow = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                leading,
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Text(total, style: amountStyle),
+                ),
+              ],
+            );
+          } else {
+            totalRow = Row(
+              children: [
+                Icon(
+                  Icons.summarize_outlined,
+                  size: 18,
+                  color: AppTheme.splitColor,
+                ),
+                const SizedBox(width: 9),
+                Expanded(child: label),
+                Text(total, style: amountStyle),
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              totalRow,
+              if (_isPerBill) ...[
+                const SizedBox(height: 5),
+                Text(
+                  tr.shareAmount,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                _buildCompactShareGrid(tr),
+              ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -727,46 +871,305 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
     final countColor = _participants.isEmpty
         ? AppTheme.warningColor
         : colorScheme.secondary;
-
-    return Row(
+    final icon = Container(
+      width: 21,
+      height: 21,
+      decoration: BoxDecoration(
+        color: countColor.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Icon(Icons.group_outlined, size: 12.5, color: countColor),
+    );
+    final count = AppPillBadge(
+      label: '${_participants.length}',
+      color: countColor,
+      fontSize: 10,
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+    );
+    final addButton = FilledButton.icon(
+      onPressed: _addParticipant,
+      icon: const Icon(Icons.person_add_rounded, size: 15),
+      label: Text(tr.add),
+      style: FilledButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        minimumSize: const Size(0, 32),
+        visualDensity: VisualDensity.compact,
+      ),
+    );
+    Widget heading() => Row(
       children: [
-        Container(
-          width: 21,
-          height: 21,
-          decoration: BoxDecoration(
-            color: countColor.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(7),
-          ),
-          child: Icon(Icons.group_outlined, size: 12.5, color: countColor),
-        ),
+        icon,
         const SizedBox(width: 6),
-        Text(
-          tr.participants,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w800,
-            color: colorScheme.onSurface,
+        Expanded(
+          child: Text(
+            tr.participants,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              color: colorScheme.onSurface,
+            ),
           ),
         ),
         const SizedBox(width: 7),
-        AppPillBadge(
-          label: '${_participants.length}',
-          color: countColor,
-          fontSize: 10,
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-        ),
-        const Spacer(),
-        FilledButton.icon(
-          onPressed: _addParticipant,
-          icon: const Icon(Icons.person_add_rounded, size: 15),
-          label: Text(tr.add),
-          style: FilledButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            minimumSize: const Size(0, 32),
-            visualDensity: VisualDensity.compact,
-          ),
-        ),
+        count,
       ],
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 320 ||
+            MediaQuery.textScalerOf(context).scale(12) > 17) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              heading(),
+              Align(alignment: Alignment.centerRight, child: addButton),
+            ],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: heading()),
+            const SizedBox(width: 8),
+            addButton,
+          ],
+        );
+      },
+    );
+  }
+
+  static String _initials(String name) {
+    final words = name
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .toList();
+    if (words.isEmpty) return '?';
+    final first = words.first.characters.first;
+    final last = words.length > 1
+        ? words.last.characters.first
+        : words.first.characters.take(2).join();
+    return (words.length > 1 ? '$first$last' : last).toUpperCase();
+  }
+
+  Widget _buildCompactPeopleSection(AppLocalizations tr) {
+    final color = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildParticipantsHeader(context, tr),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 9,
+          runSpacing: 9,
+          children: [
+            Tooltip(
+              message: tr.you,
+              child: Semantics(
+                label: tr.you,
+                child: AppListAvatar(
+                  label: tr.you,
+                  fallbackText: 'ME',
+                  size: 43,
+                ),
+              ),
+            ),
+            for (var index = 0; index < _participants.length; index++)
+              Tooltip(
+                message: tr.removePersonFromGroup(
+                  _participants[index].contact.name,
+                ),
+                child: InkWell(
+                  onTap: () => _removeParticipant(index),
+                  borderRadius: BorderRadius.circular(12),
+                  child: Semantics(
+                    button: true,
+                    label: tr.removePersonFromGroup(
+                      _participants[index].contact.name,
+                    ),
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        AppListAvatar(
+                          label: _participants[index].contact.name,
+                          fallbackText: _initials(
+                            _participants[index].contact.name,
+                          ),
+                          avatar: _participants[index].contact.avatar,
+                          size: 43,
+                        ),
+                        Positioned(
+                          right: -4,
+                          top: -4,
+                          child: CircleAvatar(
+                            radius: 8,
+                            backgroundColor: color.error,
+                            child: const Icon(
+                              Icons.close,
+                              size: 11,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        if (_participants.isEmpty) ...[
+          const SizedBox(height: 8),
+          Text(tr.addAtLeastOnePerson, style: TextStyle(color: color.error)),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildCompactShareGrid(AppLocalizations tr) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final entries = <MapEntry<String, double>>[
+      MapEntry(tr.you, _calculateCurrentUserShare()),
+      for (final participant in _participants)
+        MapEntry(participant.contact.name, participant.shareAmount),
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const spacing = 8.0;
+        final twoColumnWidth = (constraints.maxWidth - spacing) / 2;
+        final textScaler = MediaQuery.textScalerOf(context);
+        final minimumNameWidth = textScaler.scale(11.5) * 3.5;
+        final fitsTwoColumns =
+            twoColumnWidth >= 100 &&
+            textScaler.scale(11.5) <= 18 &&
+            entries.every((entry) {
+              final amountPainter = TextPainter(
+                text: TextSpan(
+                  text: CurrencyFormatter.format(entry.value),
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+                textDirection: Directionality.of(context),
+                textScaler: textScaler,
+                maxLines: 1,
+              )..layout();
+              final amountWidth = amountPainter.width;
+              amountPainter.dispose();
+              return amountWidth + minimumNameWidth + 5 <= twoColumnWidth;
+            });
+        final cellWidth = fitsTwoColumns
+            ? twoColumnWidth
+            : constraints.maxWidth;
+        final grid = Wrap(
+          key: const ValueKey('group-share-summary'),
+          spacing: spacing,
+          runSpacing: 2,
+          children: [
+            for (var index = 0; index < entries.length; index++)
+              SizedBox(
+                key: ValueKey('group-share-cell-$index'),
+                width: cellWidth,
+                child: _buildShareGridCell(
+                  entries[index].key,
+                  entries[index].value,
+                  isUser: index == 0,
+                ),
+              ),
+          ],
+        );
+        if (!fitsTwoColumns || entries.length < 2) return grid;
+        return Stack(
+          children: [
+            grid,
+            Positioned(
+              top: 1,
+              bottom: 1,
+              left: (constraints.maxWidth - 1) / 2,
+              child: IgnorePointer(
+                child: Container(
+                  key: const ValueKey('group-share-column-divider'),
+                  width: 1,
+                  color: colorScheme.outlineVariant.withValues(alpha: 0.65),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildShareGridCell(
+    String name,
+    double amount, {
+    bool isUser = false,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final formattedAmount = CurrencyFormatter.format(amount);
+    final nameStyle = TextStyle(
+      fontSize: 11.5,
+      fontWeight: isUser ? FontWeight.w800 : FontWeight.w500,
+      color: colorScheme.onSurface,
+    );
+    final amountStyle = TextStyle(
+      fontSize: 11.5,
+      fontWeight: isUser ? FontWeight.w800 : FontWeight.w700,
+      color: colorScheme.onSurface,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 1),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final amountPainter = TextPainter(
+            text: TextSpan(text: formattedAmount, style: amountStyle),
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+            maxLines: 1,
+          )..layout();
+          final availableForName =
+              constraints.maxWidth - amountPainter.width - 5;
+          amountPainter.dispose();
+          final stacked =
+              availableForName <
+              MediaQuery.textScalerOf(context).scale(11.5) * 3.5;
+          final nameText = Tooltip(
+            message: name,
+            child: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: nameStyle,
+            ),
+          );
+          final amountText = Text(
+            formattedAmount,
+            textAlign: TextAlign.end,
+            style: amountStyle,
+          );
+
+          if (stacked) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                nameText,
+                Align(alignment: Alignment.centerRight, child: amountText),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: nameText),
+              const SizedBox(width: 5),
+              amountText,
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -1002,90 +1405,6 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
     );
   }
 
-  Widget _buildPaymentCoverageSummary(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final totalAmount = _totalAmount;
-    final paidByUser = _paidByUser;
-    final paidByOthers = _totalPaidByParticipants;
-    final totalPaid = paidByUser + paidByOthers;
-    final remaining = totalAmount - totalPaid;
-    final isBalanced = totalAmount > 0 && remaining.abs() <= 0.01;
-    final isOver = remaining < -0.01;
-    final statusColor = isBalanced
-        ? AppTheme.successColor
-        : isOver
-        ? colorScheme.error
-        : AppTheme.warningColor;
-
-    return AppDialogNotice(
-      color: statusColor,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                isBalanced
-                    ? Icons.check_circle_outline_rounded
-                    : isOver
-                    ? Icons.error_outline_rounded
-                    : Icons.account_balance_wallet_outlined,
-                size: 16,
-                color: statusColor,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Paid total: ${CurrencyFormatter.format(totalPaid)} / ${CurrencyFormatter.format(totalAmount)}',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: colorScheme.onSurface,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 5),
-          Row(
-            children: [
-              _buildCoverageChip(
-                context,
-                label: 'You',
-                value: paidByUser,
-                color: colorScheme.primary,
-              ),
-              const SizedBox(width: 5),
-              _buildCoverageChip(
-                context,
-                label: 'Others',
-                value: paidByOthers,
-                color: colorScheme.secondary,
-              ),
-              const SizedBox(width: 5),
-              Expanded(
-                child: Text(
-                  isBalanced
-                      ? 'Ready'
-                      : isOver
-                      ? 'Over by ${CurrencyFormatter.format(remaining.abs())}'
-                      : 'Left ${CurrencyFormatter.format(remaining)}',
-                  textAlign: TextAlign.end,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: statusColor,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildSettlementRouteSection(bool isDark) {
     final tr = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
@@ -1311,32 +1630,6 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
     );
   }
 
-  Widget _buildCoverageChip(
-    BuildContext context, {
-    required String label,
-    required double value,
-    required Color color,
-  }) {
-    final colorScheme = Theme.of(context).colorScheme;
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.2)),
-      ),
-      child: Text(
-        '$label ${CurrencyFormatter.format(value)}',
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          color: colorScheme.onSurface,
-        ),
-      ),
-    );
-  }
-
   List<_SettlementRouteStep> _buildSettlementRoutePreview(AppLocalizations tr) {
     final totalAmount = _totalAmount;
     if (totalAmount <= 0 || _participants.isEmpty) return [];
@@ -1502,6 +1795,89 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
     }
   }
 
+  void _recalculatePerBillShares() {
+    for (final bill in _bills) {
+      if (bill.splitEqually) {
+        bill.shares = SplitBillAllocation.equalShares(
+          SplitBillAllocation.toPaise(bill.amount),
+          bill.shares.map((share) => share.contactId),
+        );
+      }
+    }
+    final totals = <int, int>{};
+    for (final bill in _bills) {
+      for (final share in bill.shares) {
+        final id = share.contactId;
+        if (id == null) continue;
+        totals.update(
+          id,
+          (value) => value + share.amountPaise,
+          ifAbsent: () => share.amountPaise,
+        );
+      }
+    }
+    for (final participant in _participants) {
+      participant.shareAmount = SplitBillAllocation.toRupees(
+        totals[participant.contact.id] ?? 0,
+      );
+    }
+  }
+
+  Future<void> _removeParticipant(int index) async {
+    if (_participants.length == 1) {
+      showFailureSnackbar(
+        context,
+        AppLocalizations.of(context)!.pleaseAddAtLeastOneParticipant,
+      );
+      return;
+    }
+    final participant = _participants[index];
+    final id = participant.contact.id;
+    if (id == null) return;
+    final affected = _bills.where((bill) {
+      if (!bill.paidByUser && bill.paidByContact?.id == id) return true;
+      final included = bill.shares.any((share) => share.contactId == id);
+      return included && (!bill.splitEqually || bill.shares.length == 1);
+    }).toList();
+    if (affected.isNotEmpty) {
+      if (!mounted) return;
+      final tr = AppLocalizations.of(context)!;
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(tr.reviewBillsFirst),
+          content: Text(
+            tr.reviewBillsForPerson(
+              participant.contact.name,
+              affected.map((bill) => bill.title).join(', '),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(tr.ok),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    setState(() {
+      for (final bill in _bills) {
+        bill.shares = bill.shares
+            .where((share) => share.contactId != id)
+            .toList();
+      }
+      _participants.removeAt(index);
+      if (_settlementMediatorContactId == id) {
+        _settlementRouteMode = AppConstants.splitRouteOptimized;
+        _settlementMediatorContactId = null;
+      }
+      _recalculatePerBillShares();
+      _syncParticipantPaymentsFromBills();
+    });
+  }
+
   double _calculateTotalShares() {
     return _participants.fold(0, (sum, p) => sum + p.shareAmount);
   }
@@ -1541,7 +1917,16 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
   }
 
   Future<void> _showBillSheet({BillData? bill, int? index}) async {
-    final splitTitle = _titleController.text.trim();
+    if (_isPerBill && _participants.isEmpty) {
+      showFailureSnackbar(
+        context,
+        AppLocalizations.of(context)!.pleaseAddAtLeastOneParticipant,
+      );
+      return;
+    }
+    final splitTitle = index == null && _bills.isEmpty
+        ? _titleController.text.trim()
+        : '';
     final result = await showModalBottomSheet<BillData>(
       context: context,
       isScrollControlled: true,
@@ -1552,6 +1937,7 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
         splitTitle: splitTitle,
         participants: _participants,
         selectedDate: _selectedDate,
+        isPerBill: _isPerBill,
       ),
     );
 
@@ -1564,7 +1950,11 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
         _bills[index] = result;
       }
       _syncParticipantPaymentsFromBills();
-      if (_splitEqually) _calculateShares();
+      if (_isPerBill) {
+        _recalculatePerBillShares();
+      } else if (_splitEqually) {
+        _calculateShares();
+      }
     });
   }
 
@@ -1586,14 +1976,132 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
     final contactRepo = context.read<ContactRepository>();
     final contacts = await contactRepo.getContactsForPicker();
     if (!mounted) return;
+    final savedById = <int, ContactModel>{
+      for (final contact in contacts)
+        if (contact.id != null) contact.id!: contact,
+    };
+    final currentContacts = _participants
+        .map(
+          (participant) =>
+              savedById[participant.contact.id] ?? participant.contact,
+        )
+        .toList();
 
-    final result = await showPersonPickerSheet(
+    final result = await showGroupParticipantPickerSheet(
       context: context,
       contacts: contacts,
+      addedContactIds: contacts
+          .where(
+            (contact) => currentContacts.any(
+              (current) => _matchesGroupContact(contact, current),
+            ),
+          )
+          .map((contact) => contact.id)
+          .whereType<int>()
+          .toSet(),
     );
 
     if (result == null || !mounted) return;
-    await _addContactAsParticipant(result.contact);
+    if (result.isSavedPeopleBatch) {
+      _addSavedContactsAsParticipants(result.contacts, savedById);
+    } else if (result.contacts.isNotEmpty) {
+      await _addContactAsParticipant(result.contacts.single);
+    }
+  }
+
+  void _addSavedContactsAsParticipants(
+    List<ContactModel> contacts,
+    Map<int, ContactModel> savedById,
+  ) {
+    final tr = AppLocalizations.of(context)!;
+    if (contacts.any((contact) => contact.id == null)) {
+      showFailureSnackbar(context, tr.failedToSave);
+      return;
+    }
+
+    final uniqueContacts = <ContactModel>[];
+    var skippedDuplicate = false;
+    final currentContacts = _participants
+        .map(
+          (participant) =>
+              savedById[participant.contact.id] ?? participant.contact,
+        )
+        .toList();
+    for (final contact in contacts) {
+      final alreadyPresent = currentContacts.any(
+        (current) => _matchesGroupContact(contact, current),
+      );
+      final alreadyChosen = uniqueContacts.any(
+        (chosen) => _matchesGroupContact(contact, chosen),
+      );
+      if (alreadyPresent || alreadyChosen) {
+        skippedDuplicate = true;
+      } else {
+        uniqueContacts.add(contact);
+      }
+    }
+
+    if (uniqueContacts.isEmpty) {
+      showWarningSnackbar(context, tr.thisContactIsAlreadyAdded);
+      return;
+    }
+
+    setState(() {
+      for (final contact in uniqueContacts) {
+        _participants.add(
+          ParticipantData(
+            contact: contact,
+            shareAmount: _calculateEqualShare(),
+            expensePaid: 0,
+            paidAmount: 0,
+          ),
+        );
+      }
+
+      if (_isPerBill) {
+        for (final bill in _bills) {
+          if (!bill.everyoneSelection) continue;
+          final existingIds = bill.shares
+              .map((share) => share.contactId)
+              .toSet();
+          final newIds = uniqueContacts
+              .map((contact) => contact.id!)
+              .where((id) => !existingIds.contains(id))
+              .toList();
+          if (newIds.isEmpty) continue;
+          bill.shares = bill.splitEqually
+              ? SplitBillAllocation.equalShares(
+                  SplitBillAllocation.toPaise(bill.amount),
+                  [...bill.shares.map((share) => share.contactId), ...newIds],
+                )
+              : [
+                  ...bill.shares,
+                  for (final id in newIds)
+                    SplitBillShareModel(contactId: id, amountPaise: 0),
+                ];
+        }
+        _recalculatePerBillShares();
+      } else if (_splitEqually) {
+        _calculateShares();
+      }
+    });
+
+    if (skippedDuplicate) {
+      showWarningSnackbar(context, tr.thisContactIsAlreadyAdded);
+    }
+  }
+
+  bool _matchesGroupContact(ContactModel contact, ContactModel other) {
+    final phone = contact.phone?.trim() ?? '';
+    final normalizedPhone = _normalizePhone(phone);
+    final sameId = contact.id != null && other.id == contact.id;
+    final samePhone =
+        normalizedPhone.isNotEmpty &&
+        _normalizePhone(other.phone ?? '') == normalizedPhone;
+    final sameNameWithoutPhone =
+        phone.isEmpty &&
+        other.name.trim().toLowerCase() == contact.name.trim().toLowerCase();
+    return sameId || samePhone || sameNameWithoutPhone;
   }
 
   Future<void> _addContactAsParticipant(ContactModel contact) async {
@@ -1604,21 +2112,9 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
       final contactRepo = context.read<ContactRepository>();
       final phoneToCheck = contact.phone?.trim() ?? '';
       final nameToCheck = contact.name.trim();
-      final normalizedPhoneToCheck = _normalizePhone(phoneToCheck);
-
-      final existsInList = _participants.any((participant) {
-        final sameId =
-            contact.id != null && participant.contact.id == contact.id;
-        final samePhone =
-            normalizedPhoneToCheck.isNotEmpty &&
-            _normalizePhone(participant.contact.phone ?? '') ==
-                normalizedPhoneToCheck;
-        final sameNameWithoutPhone =
-            phoneToCheck.isEmpty &&
-            participant.contact.name.trim().toLowerCase() ==
-                nameToCheck.toLowerCase();
-        return sameId || samePhone || sameNameWithoutPhone;
-      });
+      final existsInList = _participants.any(
+        (participant) => _matchesGroupContact(contact, participant.contact),
+      );
 
       if (existsInList) {
         showWarningSnackbar(context, tr.thisContactIsAlreadyAdded);
@@ -1662,6 +2158,15 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
         savedContact = savedContact.copyWith(id: newContactId);
       }
 
+      if (_participants.any(
+        (participant) =>
+            _matchesGroupContact(savedContact!, participant.contact),
+      )) {
+        if (!mounted) return;
+        showWarningSnackbar(context, tr.thisContactIsAlreadyAdded);
+        return;
+      }
+
       if (!mounted) return;
       setState(() {
         _participants.add(
@@ -1672,7 +2177,29 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
             paidAmount: 0,
           ),
         );
-        if (_splitEqually) {
+        if (_isPerBill) {
+          for (final bill in _bills) {
+            if (bill.everyoneSelection) {
+              final people = [
+                ...bill.shares.map((s) => s.contactId),
+                savedContact.id,
+              ];
+              bill.shares = bill.splitEqually
+                  ? SplitBillAllocation.equalShares(
+                      SplitBillAllocation.toPaise(bill.amount),
+                      people,
+                    )
+                  : [
+                      ...bill.shares,
+                      SplitBillShareModel(
+                        contactId: savedContact.id,
+                        amountPaise: 0,
+                      ),
+                    ];
+            }
+          }
+          _recalculatePerBillShares();
+        } else if (_splitEqually) {
           _calculateShares();
         }
       });
@@ -1753,6 +2280,8 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
 
   Future<void> _saveSplit() async {
     final tr = AppLocalizations.of(context)!;
+    if (_saving) return;
+    if (_isPerBill) _recalculatePerBillShares();
     if (_formKey.currentState!.validate()) {
       if (_participants.isEmpty) {
         showFailureSnackbar(context, tr.pleaseAddAtLeastOneParticipant);
@@ -1765,6 +2294,30 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
       }
 
       final totalAmount = _totalAmount;
+      if (_isPerBill) {
+        try {
+          SplitBillAllocation.validateBills(
+            _bills
+                .map(
+                  (bill) => bill.toModel(widget.split?.id ?? 0, _selectedDate),
+                )
+                .toList(),
+            _participants
+                .map(
+                  (p) => SplitParticipantModel(
+                    splitId: widget.split?.id ?? 0,
+                    contactId: p.contact.id!,
+                    shareAmount: p.shareAmount,
+                    status: AppConstants.statusPending,
+                  ),
+                )
+                .toList(),
+          );
+        } on FormatException catch (error) {
+          showFailureSnackbar(context, error.message);
+          return;
+        }
+      }
       final paidByUser = _paidByUser;
       final totalPaidByParticipants = _totalPaidByParticipants;
       final totalPaidForExpense = paidByUser + totalPaidByParticipants;
@@ -1810,6 +2363,9 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
             : _descriptionController.text.trim(),
         date: _selectedDate,
         status: AppConstants.statusPending,
+        allocationMode: _isPerBill
+            ? SplitExpenseModel.perBillAllocation
+            : SplitExpenseModel.legacyAllocation,
         settlementRouteMode: _canUseSettlementRoute
             ? _settlementRouteMode
             : AppConstants.splitRouteOptimized,
@@ -1835,28 +2391,28 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
         );
       }).toList();
 
-      final bills = _bills.map((bill) {
-        return SplitBillModel(
-          id: bill.id,
-          splitId: widget.split?.id ?? 0,
-          title: bill.title,
-          amount: bill.amount,
-          paidByUser: bill.paidByUser,
-          paidByContactId: bill.paidByUser ? null : bill.paidByContact?.id,
-          date: _selectedDate,
-          note: bill.note,
-        );
-      }).toList();
+      final bills = _bills
+          .map((bill) => bill.toModel(widget.split?.id ?? 0, _selectedDate))
+          .toList();
 
       final splitCubit = context.read<SplitCubit>();
+      setState(() => _saving = true);
+      bool succeeded;
       if (widget.split == null) {
-        await splitCubit.createSplit(split, participants, bills);
+        succeeded = await splitCubit.createSplit(split, participants, bills);
       } else {
-        await splitCubit.updateSplit(split, participants, bills);
+        succeeded = await splitCubit.updateSplit(split, participants, bills);
       }
 
-      if (mounted) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      if (succeeded) {
         Navigator.pop(context, true);
+      } else {
+        showFailureSnackbar(
+          context,
+          splitCubit.state.error ?? tr.saveGroupExpenseFailed,
+        );
       }
     }
   }
@@ -1868,6 +2424,7 @@ class _SplitBillSheet extends StatefulWidget {
   final String splitTitle;
   final List<ParticipantData> participants;
   final DateTime selectedDate;
+  final bool isPerBill;
 
   const _SplitBillSheet({
     required this.bill,
@@ -1875,6 +2432,7 @@ class _SplitBillSheet extends StatefulWidget {
     required this.splitTitle,
     required this.participants,
     required this.selectedDate,
+    required this.isPerBill,
   });
 
   @override
@@ -1887,6 +2445,11 @@ class _SplitBillSheetState extends State<_SplitBillSheet> {
   late final TextEditingController _amountController;
   late bool _paidByUser;
   ContactModel? _paidByContact;
+  bool _splitEqually = true;
+  bool _everyoneSelection = true;
+  final Set<int?> _selectedPeople = {};
+  final Map<int?, TextEditingController> _shareControllers = {};
+  String? _billError;
 
   @override
   void initState() {
@@ -1900,6 +2463,27 @@ class _SplitBillSheetState extends State<_SplitBillSheet> {
     );
     _paidByUser = bill?.paidByUser ?? true;
     _paidByContact = bill?.paidByContact;
+    if (widget.isPerBill) {
+      _splitEqually = bill?.splitEqually ?? true;
+      _everyoneSelection = bill?.everyoneSelection ?? true;
+      _selectedPeople.addAll(
+        bill == null
+            ? <int?>[null, ...widget.participants.map((p) => p.contact.id)]
+            : bill.shares.map((share) => share.contactId),
+      );
+      if (_selectedPeople.length <= 1) _splitEqually = true;
+      for (final id in _selectedPeople) {
+        final paise = bill?.shares
+            .where((share) => share.contactId == id)
+            .map((share) => share.amountPaise)
+            .firstOrNull;
+        _shareControllers[id] = TextEditingController(
+          text: paise == null
+              ? ''
+              : SplitBillAllocation.toRupees(paise).toStringAsFixed(2),
+        );
+      }
+    }
 
     final participantIds = widget.participants
         .map((participant) => participant.contact.id)
@@ -1917,6 +2501,9 @@ class _SplitBillSheetState extends State<_SplitBillSheet> {
   void dispose() {
     _titleController.dispose();
     _amountController.dispose();
+    for (final controller in _shareControllers.values) {
+      controller.dispose();
+    }
     super.dispose();
   }
 
@@ -1983,6 +2570,7 @@ class _SplitBillSheetState extends State<_SplitBillSheet> {
                 if (amount <= 0) return tr.mustBeGreaterThanZero;
                 return null;
               },
+              onChanged: (_) => setState(() => _billError = null),
             ),
             const SizedBox(height: 12),
             Text(
@@ -2028,6 +2616,98 @@ class _SplitBillSheetState extends State<_SplitBillSheet> {
                 }),
               ],
             ),
+            if (widget.isPerBill) ...[
+              const SizedBox(height: 14),
+              Text(
+                tr.splitAmong,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: colorScheme.onSurface,
+                ),
+              ),
+              const SizedBox(height: 7),
+              Wrap(
+                spacing: 9,
+                runSpacing: 9,
+                children: [
+                  _buildPersonAvatar(null, tr.you, null),
+                  for (final participant in widget.participants)
+                    _buildPersonAvatar(
+                      participant.contact.id,
+                      participant.contact.name,
+                      participant.contact.avatar,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _selectedPeople.isEmpty
+                    ? tr.chooseBillSharer
+                    : tr.sharingPeople(
+                        _selectedPeople.map(_personName).join(', '),
+                      ),
+                style: TextStyle(
+                  fontSize: 11,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile.adaptive(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(tr.splitEqually),
+                value: _splitEqually,
+                onChanged: _selectedPeople.length <= 1
+                    ? null
+                    : (value) {
+                        setState(() {
+                          if (!value) {
+                            _fillManualFromEqual();
+                            _everyoneSelection = false;
+                          }
+                          _splitEqually = value;
+                          _billError = null;
+                        });
+                      },
+              ),
+              if (!_splitEqually) ...[
+                for (final id in _selectedPeople)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 85,
+                          child: Text(
+                            _personName(id),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        Expanded(
+                          child: AppAmountField(
+                            controller: _shareControllers[id]!,
+                            labelText: tr.personBillShare(_personName(id)),
+                            onChanged: (_) => setState(() => _billError = null),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ] else if (_selectedPeople.isNotEmpty) ...[
+                Text(
+                  _equalPreview(),
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+              if (_billError != null) ...[
+                const SizedBox(height: 6),
+                Text(_billError!, style: TextStyle(color: colorScheme.error)),
+              ],
+            ],
             const SizedBox(height: 16),
             Row(
               children: [
@@ -2042,16 +2722,59 @@ class _SplitBillSheetState extends State<_SplitBillSheet> {
                   child: FilledButton(
                     onPressed: () {
                       if (!_formKey.currentState!.validate()) return;
+                      final amount = SplitBillAllocation.parsePaise(
+                        _amountController.text,
+                      );
+                      if (amount == null || amount <= 0) return;
+                      var shares = <SplitBillShareModel>[];
+                      if (widget.isPerBill) {
+                        if (_selectedPeople.isEmpty) {
+                          setState(() => _billError = tr.chooseBillSharer);
+                          return;
+                        }
+                        if (_splitEqually || _selectedPeople.length == 1) {
+                          shares = SplitBillAllocation.equalShares(
+                            amount,
+                            _selectedPeople,
+                          );
+                        } else {
+                          var total = 0;
+                          for (final id in _selectedPeople) {
+                            final paise = SplitBillAllocation.parsePaise(
+                              _shareControllers[id]?.text ?? '',
+                            );
+                            if (paise == null) {
+                              setState(() => _billError = tr.invalidBillShares);
+                              return;
+                            }
+                            total += paise;
+                            shares.add(
+                              SplitBillShareModel(
+                                contactId: id,
+                                amountPaise: paise,
+                              ),
+                            );
+                          }
+                          if (total != amount) {
+                            setState(() => _billError = tr.billSharesMustMatch);
+                            return;
+                          }
+                        }
+                      }
                       Navigator.pop(
                         context,
                         BillData(
                           id: widget.bill?.id,
                           title: _titleController.text.trim(),
-                          amount: double.tryParse(_amountController.text) ?? 0,
+                          amount: SplitBillAllocation.toRupees(amount),
                           paidByUser: _paidByUser,
                           paidByContact: _paidByContact,
                           date: widget.selectedDate,
                           note: widget.bill?.note,
+                          splitEqually:
+                              _splitEqually || _selectedPeople.length == 1,
+                          everyoneSelection: _everyoneSelection,
+                          shares: shares,
                         ),
                       );
                     },
@@ -2061,6 +2784,109 @@ class _SplitBillSheetState extends State<_SplitBillSheet> {
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  String _personName(int? id) {
+    if (id == null) return AppLocalizations.of(context)!.you;
+    for (final participant in widget.participants) {
+      if (participant.contact.id == id) return participant.contact.name;
+    }
+    return '?';
+  }
+
+  void _fillManualFromEqual() {
+    final amount = SplitBillAllocation.parsePaise(_amountController.text) ?? 0;
+    for (final share in SplitBillAllocation.equalShares(
+      amount,
+      _selectedPeople,
+    )) {
+      _shareControllers
+          .putIfAbsent(share.contactId, () => TextEditingController())
+          .text = SplitBillAllocation.toRupees(
+        share.amountPaise,
+      ).toStringAsFixed(2);
+    }
+  }
+
+  String _equalPreview() {
+    final amount = SplitBillAllocation.parsePaise(_amountController.text) ?? 0;
+    return SplitBillAllocation.equalShares(amount, _selectedPeople)
+        .map(
+          (share) =>
+              '${_personName(share.contactId)} ${CurrencyFormatter.format(SplitBillAllocation.toRupees(share.amountPaise))}',
+        )
+        .join(' • ');
+  }
+
+  Widget _buildPersonAvatar(int? id, String name, String? avatar) {
+    final selected = _selectedPeople.contains(id);
+    final color = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: name,
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: name,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () {
+            setState(() {
+              if (selected) {
+                _selectedPeople.remove(id);
+                _shareControllers.remove(id)?.dispose();
+              } else {
+                _selectedPeople.add(id);
+                _shareControllers[id] = TextEditingController(text: '0.00');
+              }
+              _everyoneSelection = false;
+              _billError = null;
+              if (!_splitEqually && _selectedPeople.length <= 1) {
+                _splitEqually = true;
+              }
+            });
+          },
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(13),
+                  border: Border.all(
+                    color: selected
+                        ? AppTheme.splitColor
+                        : color.outlineVariant,
+                    width: 2,
+                  ),
+                ),
+                child: AppListAvatar(
+                  label: name,
+                  avatar: avatar,
+                  fallbackText: id == null
+                      ? 'ME'
+                      : _AddSplitScreenState._initials(name),
+                  size: 42,
+                ),
+              ),
+              if (selected)
+                Positioned(
+                  right: -4,
+                  bottom: -4,
+                  child: CircleAvatar(
+                    radius: 8,
+                    backgroundColor: AppTheme.splitColor,
+                    child: const Icon(
+                      Icons.check,
+                      color: Colors.white,
+                      size: 11,
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -2130,6 +2956,9 @@ class BillData {
   ContactModel? paidByContact;
   DateTime date;
   String? note;
+  bool splitEqually;
+  bool everyoneSelection;
+  List<SplitBillShareModel> shares;
 
   BillData({
     this.id,
@@ -2139,5 +2968,22 @@ class BillData {
     this.paidByContact,
     required this.date,
     this.note,
+    this.splitEqually = true,
+    this.everyoneSelection = true,
+    this.shares = const [],
   });
+
+  SplitBillModel toModel(int splitId, DateTime date) => SplitBillModel(
+    id: id,
+    splitId: splitId,
+    title: title,
+    amount: amount,
+    paidByUser: paidByUser,
+    paidByContactId: paidByUser ? null : paidByContact?.id,
+    date: date,
+    note: note,
+    splitEqually: splitEqually,
+    everyoneSelection: everyoneSelection,
+    shares: shares,
+  );
 }

@@ -69,7 +69,8 @@ class SplitSettlementRouteEntry {
 }
 
 class SplitSettlementCalculator {
-  static const double tolerance = 0.01;
+  // Half a paise is the comparison boundary: a valid ₹0.01 balance remains due.
+  static const double tolerance = 0.005;
 
   static SplitCollectionProgress collectionProgress(
     SplitExpenseModel split,

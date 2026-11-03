@@ -996,6 +996,24 @@ class AppLocalizationsEn extends AppLocalizations {
   String get addParticipants => 'Add Participants';
 
   @override
+  String addSelectedPeople(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Add $count people',
+      one: 'Add 1 person',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get clearSelection => 'Clear selection';
+
+  @override
+  String get addOrClearSelectedPeopleFirst =>
+      'Add or clear selected people before switching sources.';
+
+  @override
   String get participants => 'Participants';
 
   @override
@@ -1258,6 +1276,49 @@ class AppLocalizationsEn extends AppLocalizations {
       'Add one or more bills that belong to this group expense';
 
   @override
+  String get splitAmong => 'Split among';
+
+  @override
+  String sharingPeople(Object names) {
+    return 'Sharing: $names';
+  }
+
+  @override
+  String removePersonFromGroup(Object name) {
+    return 'Remove $name';
+  }
+
+  @override
+  String removeBill(Object name) {
+    return 'Remove bill $name';
+  }
+
+  @override
+  String get reviewBillsFirst => 'Review bills first';
+
+  @override
+  String reviewBillsForPerson(Object name, Object bills) {
+    return 'Update these bills before removing $name: $bills';
+  }
+
+  @override
+  String get chooseBillSharer => 'Select at least one person for this bill';
+
+  @override
+  String get invalidBillShares => 'Enter valid shares with up to two decimals';
+
+  @override
+  String get billSharesMustMatch => 'Shares must add up to the bill amount';
+
+  @override
+  String personBillShare(Object name) {
+    return '$name share';
+  }
+
+  @override
+  String get saveGroupExpenseFailed => 'Could not save group expense';
+
+  @override
   String get addBill => 'Add Bill';
 
   @override
@@ -1280,6 +1341,16 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get paidBy => 'Paid by';
+
+  @override
+  String paymentLeft(Object amount) {
+    return 'Left $amount';
+  }
+
+  @override
+  String paymentOverBy(Object amount) {
+    return 'Over by $amount';
+  }
 
   @override
   String get paidByMe => 'Paid by me';

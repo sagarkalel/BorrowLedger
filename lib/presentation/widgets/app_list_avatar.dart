@@ -12,6 +12,7 @@ class AppListAvatar extends StatelessWidget {
   final IconData? centerIcon;
   final double size;
   final String? avatar;
+  final String? fallbackText;
 
   const AppListAvatar({
     super.key,
@@ -22,6 +23,7 @@ class AppListAvatar extends StatelessWidget {
     this.centerIcon,
     this.size = 42,
     this.avatar,
+    this.fallbackText,
   });
 
   @override
@@ -46,6 +48,7 @@ class AppListAvatar extends StatelessWidget {
               child: _AvatarContent(
                 avatar: avatar,
                 label: label,
+                fallbackText: fallbackText,
                 centerIcon: centerIcon,
                 backgroundColor: avatarBackground,
                 foregroundColor: avatarForeground,
@@ -97,6 +100,7 @@ class AppListAvatar extends StatelessWidget {
 class _AvatarContent extends StatelessWidget {
   final String? avatar;
   final String label;
+  final String? fallbackText;
   final IconData? centerIcon;
   final Color backgroundColor;
   final Color foregroundColor;
@@ -104,6 +108,7 @@ class _AvatarContent extends StatelessWidget {
   const _AvatarContent({
     required this.avatar,
     required this.label,
+    required this.fallbackText,
     required this.centerIcon,
     required this.backgroundColor,
     required this.foregroundColor,
@@ -113,6 +118,7 @@ class _AvatarContent extends StatelessWidget {
   Widget build(BuildContext context) {
     final fallback = _AvatarFallback(
       label: label,
+      fallbackText: fallbackText,
       centerIcon: centerIcon,
       backgroundColor: backgroundColor,
       foregroundColor: foregroundColor,
@@ -171,12 +177,14 @@ class _AvatarImage extends StatelessWidget {
 
 class _AvatarFallback extends StatelessWidget {
   final String label;
+  final String? fallbackText;
   final IconData? centerIcon;
   final Color backgroundColor;
   final Color foregroundColor;
 
   const _AvatarFallback({
     required this.label,
+    required this.fallbackText,
     required this.centerIcon,
     required this.backgroundColor,
     required this.foregroundColor,
@@ -189,7 +197,8 @@ class _AvatarFallback extends StatelessWidget {
       child: Center(
         child: centerIcon == null
             ? Text(
-                label.isNotEmpty ? label[0].toUpperCase() : '?',
+                fallbackText ??
+                    (label.isNotEmpty ? label[0].toUpperCase() : '?'),
                 style: TextStyle(
                   fontSize: 17,
                   fontWeight: FontWeight.w800,
