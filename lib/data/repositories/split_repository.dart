@@ -1,11 +1,33 @@
+import 'dart:convert';
+
 import 'package:borrow_ledger/core/constants/app_constants.dart';
 import 'package:borrow_ledger/core/utils/split_bill_allocation.dart';
+import 'package:borrow_ledger/core/utils/split_obligation_calculator.dart';
 import 'package:borrow_ledger/core/utils/split_settlement_calculator.dart';
 import 'package:borrow_ledger/data/models/split_model.dart';
 import 'package:borrow_ledger/data/repositories/split_transaction_sync_helper.dart';
+import 'package:borrow_ledger/data/repositories/split_settlement_store.dart';
 import 'package:sqflite/sqflite.dart' as sqflite;
 
 import '../database/database_helper.dart';
+
+class SplitReviewEffect {
+  final int id;
+  final int contactId;
+  final String contactName;
+  final int amountPaise;
+  final String direction;
+  final DateTime date;
+
+  const SplitReviewEffect({
+    required this.id,
+    required this.contactId,
+    required this.contactName,
+    required this.amountPaise,
+    required this.direction,
+    required this.date,
+  });
+}
 
 class SplitRepository {
   final DatabaseHelper _dbHelper = DatabaseHelper();
@@ -21,6 +43,9 @@ class SplitRepository {
 
   // Create a new split expense
   Future<int> createSplitExpense(SplitExpenseModel split) async {
+    if (split.settlementMode != SplitExpenseModel.edgeLedgerSettlement) {
+      throw StateError('New group expenses require an edge settlement ledger.');
+    }
     if (split.allocationMode == SplitExpenseModel.perBillAllocation) {
       throw StateError(
         'Per-bill expenses require participants and bill shares.',
@@ -38,6 +63,14 @@ class SplitRepository {
           split.bills,
         ),
       );
+      if (splitToSave.settlementMode ==
+          SplitExpenseModel.edgeLedgerSettlement) {
+        await SplitSettlementStore.replaceUnpaidObligations(
+          txn,
+          splitToSave.copyWith(id: splitId),
+          const [],
+        );
+      }
       return splitId;
     });
   }
@@ -48,6 +81,11 @@ class SplitRepository {
     List<SplitBillModel>? bills,
   ]) {
     return _dbHelper.transaction((txn) async {
+      if (split.settlementMode != SplitExpenseModel.edgeLedgerSettlement) {
+        throw StateError(
+          'New group expenses require an edge settlement ledger.',
+        );
+      }
       final explicitBills = bills ?? split.bills;
       if (split.allocationMode == SplitExpenseModel.perBillAllocation) {
         SplitBillAllocation.validateBills(explicitBills ?? [], participants);
@@ -81,6 +119,19 @@ class SplitRepository {
         ),
       );
 
+      if (splitToSave.settlementMode ==
+          SplitExpenseModel.edgeLedgerSettlement) {
+        final savedParticipants = await _getParticipantsBySplitIdInTransaction(
+          txn,
+          splitId,
+        );
+        await SplitSettlementStore.replaceUnpaidObligations(
+          txn,
+          splitToSave.copyWith(id: splitId),
+          savedParticipants,
+        );
+      }
+
       await _syncSplitTransactionsInTransaction(txn, splitId);
       return splitId;
     });
@@ -90,9 +141,24 @@ class SplitRepository {
   Future<void> createParticipants(
     List<SplitParticipantModel> participants,
   ) async {
-    for (var participant in participants) {
-      await _dbHelper.insert('split_participants', participant.toMap());
-    }
+    if (participants.isEmpty) return;
+    await _dbHelper.transaction((txn) async {
+      for (final splitId in participants.map((p) => p.splitId).toSet()) {
+        final splitRows = await txn.query(
+          'split_expenses',
+          columns: ['settlement_mode'],
+          where: 'id = ?',
+          whereArgs: [splitId],
+          limit: 1,
+        );
+        if (splitRows.isEmpty || splitRows.single['settlement_mode'] != null) {
+          throw StateError('Use the full group expense save for participants.');
+        }
+      }
+      for (final participant in participants) {
+        await txn.insert('split_participants', participant.toMap());
+      }
+    });
   }
 
   Future<void> syncSplitTransactions(int splitId) async {
@@ -132,20 +198,21 @@ class SplitRepository {
             AND transaction_category = ?
           GROUP BY source_id
         ) gt ON gt.source_id = se.id
-        WHERE (
-          se.status = ?
-          AND COALESCE(gt.generated_count, 0) > 0
-        ) OR (
-          se.status != ?
-          AND (
-            se.generated_synced_at IS NULL
-            OR datetime(se.generated_synced_at) < datetime(se.updated_at)
-            OR (
-              COALESCE(gt.generated_count, 0) > 0
-              AND datetime(gt.last_generated_update) < datetime(se.updated_at)
+        WHERE se.settlement_mode != 'review_required'
+          AND ((
+            se.status = ?
+            AND COALESCE(gt.generated_count, 0) > 0
+          ) OR (
+            se.status != ?
+            AND (
+              se.generated_synced_at IS NULL
+              OR datetime(se.generated_synced_at) < datetime(se.updated_at)
+              OR (
+                COALESCE(gt.generated_count, 0) > 0
+                AND datetime(gt.last_generated_update) < datetime(se.updated_at)
+              )
             )
-          )
-        )
+          ))
         ''',
         [
           AppConstants.sourceTypeSplit,
@@ -240,8 +307,19 @@ class SplitRepository {
     final split = SplitExpenseModel.fromMap(maps.first);
     final participants = await getParticipantsBySplitId(id);
     final bills = await getBillsBySplitId(id);
+    final obligations =
+        split.settlementMode == SplitExpenseModel.edgeLedgerSettlement
+        ? await SplitSettlementStore.getObligations(
+            await _dbHelper.database,
+            id,
+          )
+        : <SplitObligationModel>[];
 
-    return split.copyWith(participants: participants, bills: bills);
+    return split.copyWith(
+      participants: participants,
+      bills: bills,
+      obligations: obligations,
+    );
   }
 
   // Get participants for a split
@@ -361,12 +439,21 @@ class SplitRepository {
         .toList(growable: false);
     final participantsBySplitId = await _getParticipantsBySplitIds(splitIds);
     final billsBySplitId = await _getBillsBySplitIds(splitIds);
+    final obligationsBySplitId = <int, List<SplitObligationModel>>{};
+    final database = await _dbHelper.database;
+    for (final split in splits) {
+      if (split.settlementMode == SplitExpenseModel.edgeLedgerSettlement) {
+        obligationsBySplitId[split.id!] =
+            await SplitSettlementStore.getObligations(database, split.id!);
+      }
+    }
 
     return splits
         .map(
           (split) => split.copyWith(
             participants: participantsBySplitId[split.id] ?? const [],
             bills: billsBySplitId[split.id] ?? const [],
+            obligations: obligationsBySplitId[split.id] ?? const [],
           ),
         )
         .toList(growable: false);
@@ -682,6 +769,9 @@ class SplitRepository {
           'Existing group expense allocation cannot be converted.',
         );
       }
+      if (oldSplit.settlementMode != split.settlementMode) {
+        throw StateError('The settlement ledger mode cannot be changed here.');
+      }
       if (split.allocationMode == SplitExpenseModel.perBillAllocation) {
         SplitBillAllocation.validateBills(
           explicitBills ?? [],
@@ -707,6 +797,12 @@ class SplitRepository {
         splitId,
       );
       final hasPayments = oldParticipants.any((p) => p.paid > 0);
+      final paymentEvents = await txn.rawQuery(
+        '''SELECT e.id FROM split_payment_events e
+           JOIN split_obligations o ON o.id = e.obligation_id
+           WHERE o.split_id = ? LIMIT 1''',
+        [splitId],
+      );
       final effects = await txn.query(
         'contact_settlement_effects',
         columns: ['id'],
@@ -714,9 +810,21 @@ class SplitRepository {
         whereArgs: [splitId],
         limit: 1,
       );
-      if (hasPayments ||
+      final reviews = await txn.query(
+        'split_review_audit',
+        columns: ['id'],
+        where: 'split_id = ?',
+        whereArgs: [splitId],
+        limit: 1,
+      );
+      if (paymentEvents.isNotEmpty ||
+          reviews.isNotEmpty ||
+          hasPayments ||
+          oldSplit.settlementMode ==
+              SplitExpenseModel.reviewRequiredSettlement ||
           effects.isNotEmpty ||
-          oldSplit.status == AppConstants.statusSettled) {
+          (oldSplit.settlementMode != SplitExpenseModel.edgeLedgerSettlement &&
+              oldSplit.status == AppConstants.statusSettled)) {
         final metadataOnly = await _isMetadataOnlyUpdate(
           txn,
           oldSplit,
@@ -745,10 +853,25 @@ class SplitRepository {
           where: 'source_type = ? AND source_id = ?',
           whereArgs: [AppConstants.sourceTypeSplit, splitId],
         );
+        for (final bill in explicitBills ?? <SplitBillModel>[]) {
+          await txn.update(
+            'split_bills',
+            {'title': bill.title, 'note': bill.note, 'updated_at': updatedAt},
+            where: 'id = ? AND split_id = ?',
+            whereArgs: [bill.id, splitId],
+          );
+        }
         return;
       }
 
       final updatedAt = DateTime.now();
+      if (oldSplit.settlementMode == SplitExpenseModel.edgeLedgerSettlement) {
+        await txn.delete(
+          'split_obligations',
+          where: 'split_id = ?',
+          whereArgs: [splitId],
+        );
+      }
       await txn.update(
         'split_expenses',
         splitToSave.copyWith(updatedAt: updatedAt).toMap(),
@@ -796,6 +919,18 @@ class SplitRepository {
         ),
       );
 
+      if (oldSplit.settlementMode == SplitExpenseModel.edgeLedgerSettlement) {
+        final savedParticipants = await _getParticipantsBySplitIdInTransaction(
+          txn,
+          splitId,
+        );
+        await SplitSettlementStore.replaceUnpaidObligations(
+          txn,
+          splitToSave.copyWith(id: splitId, updatedAt: updatedAt),
+          savedParticipants,
+        );
+      }
+
       await _syncSplitTransactionsInTransaction(txn, splitId);
     });
   }
@@ -841,8 +976,6 @@ class SplitRepository {
     for (final bill in newBills) {
       final old = oldById[bill.id];
       if (old == null ||
-          old.title != bill.title ||
-          old.note != bill.note ||
           old.date != bill.date ||
           (old.amount - bill.amount).abs() > 0.000001 ||
           old.paidByUser != bill.paidByUser ||
@@ -870,12 +1003,26 @@ class SplitRepository {
 
   // Update participant
   Future<int> updateParticipant(SplitParticipantModel participant) async {
-    return await _dbHelper.update(
-      'split_participants',
-      participant.toMap(),
-      where: 'id = ?',
-      whereArgs: [participant.id],
-    );
+    return _dbHelper.transaction((txn) async {
+      final rows = await txn.rawQuery(
+        '''SELECT sp.split_id, se.settlement_mode
+           FROM split_participants sp
+           JOIN split_expenses se ON se.id = sp.split_id
+           WHERE sp.id = ? LIMIT 1''',
+        [participant.id],
+      );
+      if (rows.isEmpty) return 0;
+      if (rows.single['settlement_mode'] != null ||
+          rows.single['split_id'] != participant.splitId) {
+        throw StateError('Use the full group expense save for participants.');
+      }
+      return txn.update(
+        'split_participants',
+        participant.toMap(),
+        where: 'id = ?',
+        whereArgs: [participant.id],
+      );
+    });
   }
 
   // Mark participant as paid - WITH FLOATING POINT PRECISION FIX
@@ -889,6 +1036,15 @@ class SplitRepository {
       if (maps.isEmpty) return;
 
       final participant = SplitParticipantModel.fromMap(maps.first);
+      final splitRows = await txn.query(
+        'split_expenses',
+        columns: ['settlement_mode'],
+        where: 'id = ?',
+        whereArgs: [participant.splitId],
+      );
+      if (splitRows.isNotEmpty && splitRows.first['settlement_mode'] != null) {
+        throw StateError('Use a specific payer to recipient obligation.');
+      }
       final amountToSettle = (participant.shareAmount - participant.expensePaid)
           .abs();
       final isFullyPaid = _isAmountFullyPaid(amount, amountToSettle);
@@ -901,6 +1057,303 @@ class SplitRepository {
       );
 
       await _syncSplitTransactionsInTransaction(txn, participant.splitId);
+    });
+  }
+
+  Future<void> recordObligationPayment(
+    int obligationId,
+    int amountPaise, {
+    int? expectedRemainingPaise,
+  }) async {
+    await _dbHelper.transaction((txn) async {
+      final rows = await txn.query(
+        'split_obligations',
+        columns: ['split_id'],
+        where: 'id = ?',
+        whereArgs: [obligationId],
+      );
+      if (rows.isEmpty) throw StateError('Obligation no longer exists.');
+      final splitId = rows.single['split_id'] as int;
+      await SplitSettlementStore.recordPayment(
+        txn,
+        obligationId: obligationId,
+        amountPaise: amountPaise,
+        sourceType: 'group_detail',
+        expectedRemainingPaise: expectedRemainingPaise,
+      );
+      await _syncSplitTransactionsInTransaction(txn, splitId);
+    });
+  }
+
+  Future<List<SplitPaymentEventModel>> getObligationPaymentEvents(
+    int obligationId,
+  ) async {
+    final rows = await _dbHelper.rawQuery(
+      '''
+      SELECT * FROM split_payment_events
+      WHERE obligation_id = ? ORDER BY datetime(date) ASC, id ASC
+    ''',
+      [obligationId],
+    );
+    return rows.map(SplitPaymentEventModel.fromMap).toList();
+  }
+
+  Future<void> reverseGroupPaymentEvent(int eventId, String reason) async {
+    await _dbHelper.transaction((txn) async {
+      final rows = await txn.rawQuery(
+        '''
+        SELECT e.source_type, o.split_id FROM split_payment_events e
+        JOIN split_obligations o ON o.id = e.obligation_id WHERE e.id = ?
+      ''',
+        [eventId],
+      );
+      if (rows.isEmpty ||
+          ![
+            'group_detail',
+            'group_bulk_confirmed',
+            'legacy_review_manual',
+          ].contains(rows.single['source_type'])) {
+        throw StateError(
+          'This payment is linked to contact settlement history and cannot be corrected here.',
+        );
+      }
+      await SplitSettlementStore.reversePayment(
+        txn,
+        eventId: eventId,
+        reason: reason,
+      );
+      await _syncSplitTransactionsInTransaction(
+        txn,
+        rows.single['split_id'] as int,
+      );
+    });
+  }
+
+  Future<List<SplitReviewEffect>> getReviewEffects(int splitId) async {
+    final rows = await _dbHelper.rawQuery(
+      '''
+      SELECT e.id, e.amount, e.direction, cs.contact_id, cs.date,
+             c.name AS contact_name
+      FROM contact_settlement_effects e
+      JOIN contact_settlements cs ON cs.id = e.settlement_id
+      JOIN contacts c ON c.id = cs.contact_id
+      WHERE e.split_id = ?
+      ORDER BY datetime(cs.date) ASC, e.id ASC
+    ''',
+      [splitId],
+    );
+    return rows
+        .map(
+          (row) => SplitReviewEffect(
+            id: row['id'] as int,
+            contactId: row['contact_id'] as int,
+            contactName: row['contact_name'] as String,
+            amountPaise: SplitBillAllocation.toPaise(
+              (row['amount'] as num).toDouble(),
+            ),
+            direction: row['direction'] as String,
+            date: DateTime.parse(row['date'] as String),
+          ),
+        )
+        .toList();
+  }
+
+  Future<void> completeSettlementReview(
+    int splitId, {
+    required Map<int, int> effectRouteOrders,
+    required Map<int, int> manualPaidByRouteOrder,
+    required String note,
+    required bool acknowledgeBalanceCorrection,
+  }) async {
+    if (note.trim().isEmpty) {
+      throw ArgumentError('Describe how the payments were verified.');
+    }
+    await _dbHelper.transaction((txn) async {
+      final split = await _getSplitByIdInTransaction(txn, splitId);
+      if (split == null ||
+          split.settlementMode != SplitExpenseModel.reviewRequiredSettlement) {
+        throw StateError('This expense is no longer awaiting review.');
+      }
+      final participants = split.participants ?? <SplitParticipantModel>[];
+      final routes = SplitObligationCalculator.build(split, participants);
+      final routesByOrder = {
+        for (final route in routes) route.routeOrder: route,
+      };
+      final contactByParticipantId = {
+        for (final p in participants) p.id: p.contactId,
+      };
+      final effects = await txn.rawQuery(
+        '''
+        SELECT e.*, cs.contact_id AS review_contact_id, cs.date AS review_date
+        FROM contact_settlement_effects e
+        JOIN contact_settlements cs ON cs.id = e.settlement_id
+        WHERE e.split_id = ? ORDER BY e.id ASC
+      ''',
+        [splitId],
+      );
+      if (effectRouteOrders.length != effects.length ||
+          effectRouteOrders.keys.any(
+            (id) => !effects.any((effect) => effect['id'] == id),
+          )) {
+        throw StateError('Every linked contact payment must be assigned.');
+      }
+      final paidByRoute = <int, int>{};
+      for (final effect in effects) {
+        final routeOrder = effectRouteOrders[effect['id'] as int];
+        final route = routesByOrder[routeOrder];
+        if (route == null || !route.affectsUser) {
+          throw StateError('Contact payment has no valid obligation.');
+        }
+        final contactParticipantId =
+            route.fromParticipantId ?? route.toParticipantId;
+        final contactId = contactByParticipantId[contactParticipantId];
+        final direction = route.userReceives
+            ? AppConstants.typeLend
+            : AppConstants.typeBorrow;
+        if (contactId != effect['review_contact_id'] ||
+            direction != effect['direction']) {
+          throw StateError(
+            'Contact payment direction does not match the route.',
+          );
+        }
+        final amount = SplitBillAllocation.toPaise(
+          (effect['amount'] as num).toDouble(),
+        );
+        if (amount <= 0) throw StateError('Invalid historical payment amount.');
+        paidByRoute.update(
+          routeOrder!,
+          (paid) => paid + amount,
+          ifAbsent: () => amount,
+        );
+      }
+      for (final entry in manualPaidByRouteOrder.entries) {
+        if (!routesByOrder.containsKey(entry.key) || entry.value < 0) {
+          throw ArgumentError('Invalid reviewed payment.');
+        }
+        paidByRoute.update(
+          entry.key,
+          (paid) => paid + entry.value,
+          ifAbsent: () => entry.value,
+        );
+      }
+      for (final route in routes) {
+        if ((paidByRoute[route.routeOrder] ?? 0) > route.amountPaise) {
+          throw StateError('Reviewed payments exceed an obligation.');
+        }
+      }
+      final oldTransactions = await txn.query(
+        'transactions',
+        where: 'source_type = ? AND source_id = ?',
+        whereArgs: [AppConstants.sourceTypeSplit, splitId],
+      );
+      final oldBalances = <String, int>{};
+      for (final row in oldTransactions) {
+        final key = '${row['contact_id']}:${row['type']}';
+        final amount = SplitBillAllocation.toPaise(
+          (row['amount'] as num).toDouble(),
+        );
+        oldBalances.update(
+          key,
+          (value) => value + amount,
+          ifAbsent: () => amount,
+        );
+      }
+      final newBalances = <String, int>{};
+      for (final route in routes.where((item) => item.affectsUser)) {
+        final remaining =
+            route.amountPaise - (paidByRoute[route.routeOrder] ?? 0);
+        if (remaining == 0) continue;
+        final contactId =
+            contactByParticipantId[route.fromParticipantId ??
+                route.toParticipantId];
+        final type = route.userReceives
+            ? AppConstants.typeLend
+            : AppConstants.typeBorrow;
+        final key = '$contactId:$type';
+        newBalances.update(
+          key,
+          (value) => value + remaining,
+          ifAbsent: () => remaining,
+        );
+      }
+      final balancesMatch =
+          oldBalances.length == newBalances.length &&
+          oldBalances.keys.every((key) => oldBalances[key] == newBalances[key]);
+      if (!balancesMatch && !acknowledgeBalanceCorrection) {
+        throw StateError(
+          'The reviewed payments change a contact balance. '
+          'Confirm the correction explicitly.',
+        );
+      }
+      final originalParticipants = await txn.query(
+        'split_participants',
+        where: 'split_id = ?',
+        whereArgs: [splitId],
+      );
+      final auditId = await txn.insert('split_review_audit', {
+        'split_id': splitId,
+        'original_participants_json': jsonEncode(originalParticipants),
+        'original_effects_json': jsonEncode(effects),
+        'original_transactions_json': jsonEncode(oldTransactions),
+        'payment_assignments_json': jsonEncode({
+          'effects': effectRouteOrders.map(
+            (key, value) => MapEntry(key.toString(), value),
+          ),
+          'manual': manualPaidByRouteOrder.map(
+            (key, value) => MapEntry(key.toString(), value),
+          ),
+          'balanceCorrectionAcknowledged': acknowledgeBalanceCorrection,
+        }),
+        'note': note.trim(),
+        'created_at': DateTime.now().toIso8601String(),
+      });
+      final obligationIdByOrder = <int, int>{};
+      for (final route in routes) {
+        obligationIdByOrder[route.routeOrder] = await txn.insert(
+          'split_obligations',
+          route.toMap(),
+        );
+      }
+      for (final effect in effects) {
+        final effectId = effect['id'] as int;
+        final routeOrder = effectRouteOrders[effectId]!;
+        final obligationId = obligationIdByOrder[routeOrder]!;
+        await txn.insert('split_payment_events', {
+          'obligation_id': obligationId,
+          'amount_paise': SplitBillAllocation.toPaise(
+            (effect['amount'] as num).toDouble(),
+          ),
+          'source_type': 'legacy_review_effect',
+          'source_id': effectId,
+          'date': effect['review_date'],
+        });
+        await txn.update(
+          'contact_settlement_effects',
+          {'split_obligation_id': obligationId},
+          where: 'id = ?',
+          whereArgs: [effectId],
+        );
+      }
+      for (final entry in manualPaidByRouteOrder.entries) {
+        if (entry.value <= 0) continue;
+        await txn.insert('split_payment_events', {
+          'obligation_id': obligationIdByOrder[entry.key],
+          'amount_paise': entry.value,
+          'source_type': 'legacy_review_manual',
+          'source_id': auditId,
+          'date': DateTime.now().toIso8601String(),
+        });
+      }
+      await txn.update(
+        'split_expenses',
+        {
+          'settlement_mode': SplitExpenseModel.edgeLedgerSettlement,
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        where: 'id = ?',
+        whereArgs: [splitId],
+      );
+      await _syncSplitTransactionsInTransaction(txn, splitId);
     });
   }
 
@@ -919,6 +1372,37 @@ class SplitRepository {
   // Settle entire split - marks all participants as fully paid**
   Future<void> settleSplit(int splitId) async {
     await _dbHelper.transaction((txn) async {
+      final splitRows = await txn.query(
+        'split_expenses',
+        columns: ['settlement_mode'],
+        where: 'id = ?',
+        whereArgs: [splitId],
+      );
+      if (splitRows.isEmpty) {
+        throw StateError('Group expense no longer exists.');
+      }
+      final mode = splitRows.single['settlement_mode'];
+      if (mode == SplitExpenseModel.reviewRequiredSettlement) {
+        throw StateError('This expense needs settlement review.');
+      }
+      if (mode == SplitExpenseModel.edgeLedgerSettlement) {
+        final obligations = await SplitSettlementStore.getObligations(
+          txn,
+          splitId,
+        );
+        for (final obligation in obligations) {
+          if (obligation.remainingPaise > 0) {
+            await SplitSettlementStore.recordPayment(
+              txn,
+              obligationId: obligation.id!,
+              amountPaise: obligation.remainingPaise,
+              sourceType: 'group_bulk_confirmed',
+            );
+          }
+        }
+        await _syncSplitTransactionsInTransaction(txn, splitId);
+        return;
+      }
       final participants = await _getParticipantsBySplitIdInTransaction(
         txn,
         splitId,
@@ -950,6 +1434,63 @@ class SplitRepository {
   // Delete split expense (cascade deletes participants)
   Future<int> deleteSplit(int id) async {
     return _dbHelper.transaction((txn) async {
+      final historical = await txn.rawQuery(
+        '''
+        SELECT se.status, se.settlement_mode,
+          COALESCE((SELECT SUM(sp.paid) FROM split_participants sp
+            WHERE sp.split_id = se.id), 0) AS recorded_paid
+        FROM split_expenses se WHERE se.id = ?
+      ''',
+        [id],
+      );
+      if (historical.isNotEmpty &&
+          historical.single['settlement_mode'] ==
+              SplitExpenseModel.reviewRequiredSettlement &&
+          (historical.single['status'] == AppConstants.statusSettled ||
+              (historical.single['recorded_paid'] as num).toDouble() > 0)) {
+        throw StateError(
+          'Review historical payments before deleting this expense.',
+        );
+      }
+      final payments = await txn.rawQuery(
+        '''
+        SELECT e.id FROM split_payment_events e
+        JOIN split_obligations o ON o.id = e.obligation_id
+        WHERE o.split_id = ? LIMIT 1''',
+        [id],
+      );
+      if (payments.isNotEmpty) {
+        throw StateError(
+          'A group expense with recorded payments cannot be deleted.',
+        );
+      }
+      final settlementEffects = await txn.query(
+        'contact_settlement_effects',
+        columns: ['id'],
+        where: 'split_id = ?',
+        whereArgs: [id],
+        limit: 1,
+      );
+      if (settlementEffects.isNotEmpty) {
+        throw StateError(
+          'A group expense linked to a contact settlement cannot be deleted.',
+        );
+      }
+      final reviews = await txn.query(
+        'split_review_audit',
+        columns: ['id'],
+        where: 'split_id = ?',
+        whereArgs: [id],
+        limit: 1,
+      );
+      if (reviews.isNotEmpty) {
+        throw StateError('A reviewed group expense cannot be deleted.');
+      }
+      await txn.delete(
+        'split_obligations',
+        where: 'split_id = ?',
+        whereArgs: [id],
+      );
       await _deleteGeneratedTransactionsInTransaction(txn, id);
 
       await txn.delete('split_bills', where: 'split_id = ?', whereArgs: [id]);
@@ -989,8 +1530,10 @@ class SplitRepository {
   Future<Map<String, double>> getSplitSummary() async {
     final expenseResult = await _dbHelper.rawQuery('''
     SELECT 
-      SUM(CASE WHEN status != 'settled' THEN paid_by_user ELSE 0 END) as total_paid_by_user,
-      SUM(CASE WHEN status != 'settled' THEN (total_amount - paid_by_user) ELSE 0 END) as total_owed
+      SUM(CASE WHEN status != 'settled' AND settlement_mode != 'review_required'
+        THEN paid_by_user ELSE 0 END) as total_paid_by_user,
+      SUM(CASE WHEN status != 'settled' AND settlement_mode != 'review_required'
+        THEN (total_amount - paid_by_user) ELSE 0 END) as total_owed
     FROM split_expenses
   ''');
 
@@ -1002,6 +1545,8 @@ class SplitRepository {
     FROM transactions
     WHERE source_type = ?
       AND transaction_category = ?
+      AND source_id IN (SELECT id FROM split_expenses
+        WHERE settlement_mode = 'edge_ledger')
   ''',
       [AppConstants.sourceTypeSplit, AppConstants.categorySplit],
     );
@@ -1012,6 +1557,7 @@ class SplitRepository {
     FROM split_expenses se
     INNER JOIN split_participants sp ON se.id = sp.split_id
     WHERE se.status != 'settled'
+      AND se.settlement_mode NOT IN ('edge_ledger', 'review_required')
   ''');
 
     final totalPaidByUser =
@@ -1045,14 +1591,17 @@ class SplitRepository {
   Future<double> getPendingAmountFromContact(int contactId) async {
     final result = await _dbHelper.rawQuery(
       '''
-	      SELECT SUM(MAX(share_amount - expense_paid - paid, 0)) as pending
-	      FROM split_participants
-      WHERE contact_id = ? AND status != 'paid'
+      SELECT COALESCE(SUM(o.amount_paise -
+        COALESCE((SELECT SUM(e.amount_paise) FROM split_payment_events e
+          WHERE e.obligation_id = o.id), 0)), 0) AS pending_paise
+      FROM split_obligations o
+      JOIN split_participants p ON p.id = o.from_participant_id
+      WHERE p.contact_id = ?
     ''',
       [contactId],
     );
 
-    return (result.first['pending'] as num?)?.toDouble() ?? 0.0;
+    return ((result.first['pending_paise'] as num?)?.toDouble() ?? 0.0) / 100;
   }
 
   // Get splits where contact is a participant
@@ -1103,8 +1652,12 @@ class SplitRepository {
     final result = await _dbHelper.rawQuery('''
       SELECT 
         COUNT(*) as total_splits,
-        COUNT(CASE WHEN status = 'pending' THEN 1 END) as pending_splits,
-        COUNT(CASE WHEN status = 'settled' THEN 1 END) as settled_splits,
+        COUNT(CASE WHEN status = 'pending' AND settlement_mode != 'review_required'
+          THEN 1 END) as pending_splits,
+        COUNT(CASE WHEN status = 'settled' AND settlement_mode != 'review_required'
+          THEN 1 END) as settled_splits,
+        COUNT(CASE WHEN settlement_mode = 'review_required'
+          THEN 1 END) as review_splits,
         SUM(total_amount) as total_amount,
         AVG(total_amount) as avg_amount
       FROM split_expenses
@@ -1114,6 +1667,7 @@ class SplitRepository {
       'total_splits': (result.first['total_splits'] as int?) ?? 0,
       'pending_splits': (result.first['pending_splits'] as int?) ?? 0,
       'settled_splits': (result.first['settled_splits'] as int?) ?? 0,
+      'review_splits': (result.first['review_splits'] as int?) ?? 0,
       'total_amount': (result.first['total_amount'] as num?)?.toDouble() ?? 0.0,
       'avg_amount': (result.first['avg_amount'] as num?)?.toDouble() ?? 0.0,
     };

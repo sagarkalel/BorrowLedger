@@ -57,6 +57,11 @@ class SettingsDrawer extends StatefulWidget {
     this.onSecurityFocused,
   });
 
+  @visibleForTesting
+  static Map<String, List<Map<String, dynamic>>> parseBackupRowsForTesting(
+    String jsonString,
+  ) => _SettingsDrawerState._parseBackupRows(jsonString);
+
   @override
   State<SettingsDrawer> createState() => _SettingsDrawerState();
 }
@@ -76,15 +81,25 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
     'transactions',
     'expenses',
     'split_expenses',
+    'split_review_audit',
     'split_participants',
     'split_bills',
     'split_bill_shares',
+    'split_obligations',
+    'split_payment_events',
+    'contact_settlements',
+    'contact_settlement_effects',
     'udhari_items',
     'udhari_quantities',
     'shared_spend_purposes',
   ];
 
   static const List<String> _backupDeleteOrder = [
+    'split_review_audit',
+    'contact_settlement_effects',
+    'split_payment_events',
+    'split_obligations',
+    'contact_settlements',
     'split_bill_shares',
     'split_bills',
     'split_participants',
@@ -857,7 +872,9 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
     );
   }
 
-  Map<String, List<Map<String, dynamic>>> _parseBackupRows(String jsonString) {
+  static Map<String, List<Map<String, dynamic>>> _parseBackupRows(
+    String jsonString,
+  ) {
     final decoded = json.decode(jsonString);
     if (decoded is! Map) {
       throw const FormatException('Selected file is not a valid backup.');
@@ -867,7 +884,22 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
     if (data is! Map) {
       throw const FormatException('Backup file is missing app data.');
     }
-
+    final backupFormat = decoded['backup_format'] is int
+        ? decoded['backup_format'] as int
+        : 1;
+    if (backupFormat > 3 || backupFormat < 1) {
+      throw const FormatException('This backup format is not supported.');
+    }
+    if (backupFormat >= 3 &&
+        [
+          'contact_settlements',
+          'contact_settlement_effects',
+          'split_obligations',
+          'split_payment_events',
+          'split_review_audit',
+        ].any((table) => data[table] is! List)) {
+      throw const FormatException('Backup is missing settlement records.');
+    }
     final rowsByTable = <String, List<Map<String, dynamic>>>{};
     for (final table in _backupInsertOrder) {
       final rows = data[table];
@@ -889,6 +921,327 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
     }
 
     SplitBillAllocation.validateBackupRows(rowsByTable);
+    final obligations = rowsByTable['split_obligations'] ?? const [];
+    final obligationIds = obligations.map((row) => row['id']).toSet();
+    final participantSplitById = {
+      for (final row in rowsByTable['split_participants'] ?? const [])
+        row['id']: row['split_id'],
+    };
+    final participantById = {
+      for (final row in rowsByTable['split_participants'] ?? const [])
+        row['id']: row,
+    };
+    final participantIds = participantSplitById.keys.toSet();
+    final splitIds = (rowsByTable['split_expenses'] ?? const [])
+        .map((row) => row['id'])
+        .toSet();
+    final paidByObligation = <dynamic, int>{};
+    final paymentById = {
+      for (final row in rowsByTable['split_payment_events'] ?? const [])
+        row['id']: row,
+    };
+    final reversedEventIds = <dynamic>{};
+    for (final row in rowsByTable['split_payment_events'] ?? const []) {
+      final id = row['obligation_id'];
+      final reversalId = row['reverses_event_id'];
+      final amount = row['amount_paise'];
+      if (!obligationIds.contains(id) ||
+          amount is! int ||
+          amount == 0 ||
+          (amount > 0 && reversalId != null) ||
+          (amount < 0 &&
+              (reversalId == null ||
+                  row['source_id'] != reversalId ||
+                  row['source_type'] is! String ||
+                  !(row['source_type'] as String).startsWith('reversal:') ||
+                  !reversedEventIds.add(reversalId) ||
+                  paymentById[reversalId]?['obligation_id'] != id ||
+                  paymentById[reversalId]?['amount_paise'] != -amount ||
+                  (paymentById[reversalId]?['amount_paise'] as int? ?? 0) <=
+                      0))) {
+        throw const FormatException('Backup has an invalid group payment.');
+      }
+      paidByObligation.update(
+        id,
+        (paid) => paid + (row['amount_paise'] as num).toInt(),
+        ifAbsent: () => (row['amount_paise'] as num).toInt(),
+      );
+    }
+    for (final row in obligations) {
+      final amount = row['amount_paise'];
+      if (!splitIds.contains(row['split_id']) ||
+          amount is! int ||
+          amount <= 0 ||
+          (row['from_participant_id'] != null &&
+              !participantIds.contains(row['from_participant_id'])) ||
+          (row['to_participant_id'] != null &&
+              !participantIds.contains(row['to_participant_id'])) ||
+          (row['from_participant_id'] != null &&
+              participantSplitById[row['from_participant_id']] !=
+                  row['split_id']) ||
+          (row['to_participant_id'] != null &&
+              participantSplitById[row['to_participant_id']] !=
+                  row['split_id']) ||
+          row['from_participant_id'] == row['to_participant_id'] ||
+          (paidByObligation[row['id']] ?? 0) < 0 ||
+          (paidByObligation[row['id']] ?? 0) > amount) {
+        throw const FormatException('Backup has an invalid group obligation.');
+      }
+    }
+    final settlementIds = {
+      for (final row in rowsByTable['contact_settlements'] ?? const [])
+        row['id'],
+    };
+    final settlementById = {
+      for (final row in rowsByTable['contact_settlements'] ?? const [])
+        row['id']: row,
+    };
+    final obligationById = {for (final row in obligations) row['id']: row};
+    final effectById = {
+      for (final row in rowsByTable['contact_settlement_effects'] ?? const [])
+        row['id']: row,
+    };
+    final auditById = {
+      for (final row in rowsByTable['split_review_audit'] ?? const [])
+        row['id']: row,
+    };
+    for (final row in rowsByTable['contact_settlement_effects'] ?? const []) {
+      if (!settlementIds.contains(row['settlement_id']) ||
+          (row['split_obligation_id'] != null &&
+              !obligationIds.contains(row['split_obligation_id'])) ||
+          (row['split_id'] != null && !splitIds.contains(row['split_id']))) {
+        throw const FormatException('Backup has an invalid settlement effect.');
+      }
+      final obligationId = row['split_obligation_id'];
+      if (obligationId != null) {
+        final obligation = obligationById[obligationId]!;
+        final contactParticipantId =
+            obligation['from_participant_id'] ??
+            obligation['to_participant_id'];
+        final contactId = participantById[contactParticipantId]?['contact_id'];
+        final expectedDirection = obligation['to_participant_id'] == null
+            ? AppConstants.typeLend
+            : AppConstants.typeBorrow;
+        if (row['split_id'] != obligation['split_id'] ||
+            row['effect_type'] != 'split_participant' ||
+            (obligation['from_participant_id'] != null &&
+                obligation['to_participant_id'] != null) ||
+            contactId != settlementById[row['settlement_id']]?['contact_id'] ||
+            row['direction'] != expectedDirection) {
+          throw const FormatException(
+            'Backup links a contact settlement to the wrong group payment.',
+          );
+        }
+      }
+    }
+    final contactEventAmounts = <String, int>{};
+    final legacyEffectEventIds = <dynamic>{};
+    for (final event in rowsByTable['split_payment_events'] ?? const []) {
+      final obligation = obligationById[event['obligation_id']]!;
+      final amount = event['amount_paise'] as int;
+      if (amount < 0) continue;
+      final sourceType = event['source_type'];
+      final sourceId = event['source_id'];
+      if (sourceType == 'contact_settlement') {
+        final settlement = settlementById[sourceId];
+        final participantId =
+            obligation['from_participant_id'] ??
+            obligation['to_participant_id'];
+        final contactId = participantById[participantId]?['contact_id'];
+        if (settlement == null ||
+            (obligation['from_participant_id'] != null &&
+                obligation['to_participant_id'] != null) ||
+            settlement['contact_id'] != contactId) {
+          throw const FormatException(
+            'Backup has a group payment without matching contact history.',
+          );
+        }
+        final key = '$sourceId:${event['obligation_id']}';
+        contactEventAmounts.update(
+          key,
+          (sum) => sum + amount,
+          ifAbsent: () => amount,
+        );
+      } else if (sourceType == 'legacy_review_effect') {
+        final effect = effectById[sourceId];
+        if (effect == null ||
+            effect['split_obligation_id'] != event['obligation_id'] ||
+            effect['split_id'] != obligation['split_id'] ||
+            !legacyEffectEventIds.add(sourceId) ||
+            SplitBillAllocation.toPaise((effect['amount'] as num).toDouble()) !=
+                amount) {
+          throw const FormatException(
+            'Backup has an invalid reviewed contact payment.',
+          );
+        }
+      } else if (sourceType == 'legacy_review_manual') {
+        if (auditById[sourceId]?['split_id'] != obligation['split_id']) {
+          throw const FormatException(
+            'Backup has an invalid reviewed group payment.',
+          );
+        }
+      } else if (sourceType != 'group_detail' &&
+          sourceType != 'group_bulk_confirmed') {
+        throw const FormatException('Backup has an unknown group payment.');
+      }
+    }
+    final expectedContactEventAmounts = <String, int>{};
+    for (final effect in effectById.values) {
+      final obligationId = effect['split_obligation_id'];
+      if (obligationId == null || legacyEffectEventIds.contains(effect['id'])) {
+        continue;
+      }
+      final key = '${effect['settlement_id']}:$obligationId';
+      final amount = SplitBillAllocation.toPaise(
+        (effect['amount'] as num).toDouble(),
+      );
+      expectedContactEventAmounts.update(
+        key,
+        (sum) => sum + amount,
+        ifAbsent: () => amount,
+      );
+    }
+    if (contactEventAmounts.length != expectedContactEventAmounts.length ||
+        contactEventAmounts.keys.any(
+          (key) => contactEventAmounts[key] != expectedContactEventAmounts[key],
+        )) {
+      throw const FormatException(
+        'Backup group payments do not match contact settlement history.',
+      );
+    }
+    for (final row in rowsByTable['split_expenses'] ?? const []) {
+      final participantRows = (rowsByTable['split_participants'] ?? const [])
+          .where((participant) => participant['split_id'] == row['id']);
+      final totalPaise = ((row['total_amount'] as num).toDouble() * 100)
+          .round();
+      final participantSharePaise = participantRows.fold<int>(
+        0,
+        (sum, participant) =>
+            sum +
+            ((participant['share_amount'] as num).toDouble() * 100).round(),
+      );
+      final userNet =
+          ((row['paid_by_user'] as num).toDouble() * 100).round() -
+          (totalPaise - participantSharePaise);
+      final hasObligation = obligations.any(
+        (obligation) => obligation['split_id'] == row['id'],
+      );
+      final hasUnrepresentedDebt =
+          userNet != 0 ||
+          participantRows.any(
+            (participant) =>
+                (((participant['expense_paid'] as num?) ?? 0).toDouble() * 100)
+                    .round() !=
+                ((participant['share_amount'] as num).toDouble() * 100).round(),
+          );
+      if (row['settlement_mode'] == null ||
+          (row['settlement_mode'] == 'edge_ledger' &&
+              (backupFormat < 3 || (!hasObligation && hasUnrepresentedDebt)))) {
+        row['settlement_mode'] = 'review_required';
+      }
+      if (row['settlement_mode'] != 'edge_ledger' &&
+          row['settlement_mode'] != 'review_required') {
+        throw const FormatException('Backup has an unknown settlement mode.');
+      }
+      if (row['settlement_mode'] != 'edge_ledger') {
+        if (hasObligation) {
+          throw const FormatException(
+            'Backup review expense has active group obligations.',
+          );
+        }
+        continue;
+      }
+
+      if (row['status'] == AppConstants.statusSettled &&
+          obligations.any(
+            (obligation) =>
+                obligation['split_id'] == row['id'] &&
+                (obligation['amount_paise'] as int) >
+                    (paidByObligation[obligation['id']] ?? 0),
+          )) {
+        throw const FormatException(
+          'Backup marks an unpaid group obligation as settled.',
+        );
+      }
+
+      final incoming = <dynamic, int>{};
+      final outgoing = <dynamic, int>{};
+      for (final obligation in obligations.where(
+        (item) => item['split_id'] == row['id'],
+      )) {
+        final amount = obligation['amount_paise'] as int;
+        incoming.update(
+          obligation['to_participant_id'],
+          (current) => current + amount,
+          ifAbsent: () => amount,
+        );
+        outgoing.update(
+          obligation['from_participant_id'],
+          (current) => current + amount,
+          ifAbsent: () => amount,
+        );
+      }
+      final userRouteNet = (incoming[null] ?? 0) - (outgoing[null] ?? 0);
+      if (userRouteNet != userNet ||
+          participantRows.any((participant) {
+            final id = participant['id'];
+            final routeNet = (incoming[id] ?? 0) - (outgoing[id] ?? 0);
+            final paid =
+                (((participant['expense_paid'] as num?) ?? 0).toDouble() * 100)
+                    .round();
+            final share =
+                ((participant['share_amount'] as num).toDouble() * 100).round();
+            return routeNet != paid - share;
+          })) {
+        throw const FormatException('Backup group obligations do not balance.');
+      }
+      final expectedContactBalance = <String, int>{};
+      for (final obligation in obligations.where(
+        (item) => item['split_id'] == row['id'],
+      )) {
+        final fromId = obligation['from_participant_id'];
+        final toId = obligation['to_participant_id'];
+        if (fromId != null && toId != null) continue;
+        final remaining =
+            (obligation['amount_paise'] as int) -
+            (paidByObligation[obligation['id']] ?? 0);
+        if (remaining == 0) continue;
+        final contactId = participantById[fromId ?? toId]?['contact_id'];
+        final type = toId == null
+            ? AppConstants.typeLend
+            : AppConstants.typeBorrow;
+        final key = '$contactId:$type';
+        expectedContactBalance.update(
+          key,
+          (amount) => amount + remaining,
+          ifAbsent: () => remaining,
+        );
+      }
+      final recordedContactBalance = <String, int>{};
+      for (final transaction in (rowsByTable['transactions'] ?? const []).where(
+        (item) =>
+            item['source_type'] == AppConstants.sourceTypeSplit &&
+            item['source_id'] == row['id'] &&
+            item['transaction_category'] == AppConstants.categorySplit,
+      )) {
+        final key = '${transaction['contact_id']}:${transaction['type']}';
+        final amount = ((transaction['amount'] as num).toDouble() * 100)
+            .round();
+        recordedContactBalance.update(
+          key,
+          (current) => current + amount,
+          ifAbsent: () => amount,
+        );
+      }
+      if (expectedContactBalance.length != recordedContactBalance.length ||
+          expectedContactBalance.keys.any(
+            (key) => expectedContactBalance[key] != recordedContactBalance[key],
+          )) {
+        throw const FormatException(
+          'Backup group contact balances do not match payment records.',
+        );
+      }
+    }
     return rowsByTable;
   }
 
@@ -1103,43 +1456,37 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
 
       developer.log('📊 Fetching database data...');
       final dbHelper = DatabaseHelper();
-
-      // Fetch all data (including contacts for internal relationships)
-      final contacts = await dbHelper.query('contacts');
-      developer.log('✅ Contacts fetched: ${contacts.length}');
-
-      final transactions = await dbHelper.query('transactions');
-      developer.log('✅ Transactions fetched: ${transactions.length}');
-
-      final expenses = await dbHelper.query('expenses');
-      developer.log('✅ Expenses fetched: ${expenses.length}');
-
-      final splits = await dbHelper.query('split_expenses');
-      developer.log('✅ Splits fetched: ${splits.length}');
-
-      final participants = await dbHelper.query('split_participants');
-      developer.log('✅ Participants fetched: ${participants.length}');
-
-      final splitBills = await dbHelper.query('split_bills');
-      developer.log('✅ Split bills fetched: ${splitBills.length}');
-      final splitBillShares = await dbHelper.query('split_bill_shares');
-
-      final udhariItems = await dbHelper.query('udhari_items');
-      developer.log('✅ Udhari items fetched: ${udhariItems.length}');
-
-      final udhariQuantities = await dbHelper.query('udhari_quantities');
-      developer.log('✅ Udhari quantities fetched: ${udhariQuantities.length}');
-
       await dbHelper.ensureSharedSpendPurposeTable();
-      final sharedSpendPurposes = await dbHelper.query('shared_spend_purposes');
-      developer.log(
-        '✅ Shared spend purposes fetched: ${sharedSpendPurposes.length}',
-      );
+      final db = await dbHelper.database;
+      // A single SQLite read transaction keeps bills, obligations, payments,
+      // and contact effects at the same point in time during export.
+      final snapshot = await db.transaction((txn) async {
+        final tables = <String, List<Map<String, Object?>>>{};
+        for (final table in _backupInsertOrder) {
+          tables[table] = await txn.query(table);
+        }
+        return tables;
+      });
+      final contacts = snapshot['contacts']!;
+      final transactions = snapshot['transactions']!;
+      final expenses = snapshot['expenses']!;
+      final splits = snapshot['split_expenses']!;
+      final participants = snapshot['split_participants']!;
+      final splitBills = snapshot['split_bills']!;
+      final splitBillShares = snapshot['split_bill_shares']!;
+      final splitObligations = snapshot['split_obligations']!;
+      final splitReviewAudit = snapshot['split_review_audit']!;
+      final splitPaymentEvents = snapshot['split_payment_events']!;
+      final contactSettlements = snapshot['contact_settlements']!;
+      final contactSettlementEffects = snapshot['contact_settlement_effects']!;
+      final udhariItems = snapshot['udhari_items']!;
+      final udhariQuantities = snapshot['udhari_quantities']!;
+      final sharedSpendPurposes = snapshot['shared_spend_purposes']!;
 
       final exportData = {
         'app': tr.appName,
         'version': AppInfoService.instance.fullVersion,
-        'backup_format': 2,
+        'backup_format': 3,
         'exported_at': DateTime.now().toIso8601String(),
         'data': {
           'contacts': contacts,
@@ -1149,6 +1496,11 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
           'split_participants': participants,
           'split_bills': splitBills,
           'split_bill_shares': splitBillShares,
+          'split_obligations': splitObligations,
+          'split_review_audit': splitReviewAudit,
+          'split_payment_events': splitPaymentEvents,
+          'contact_settlements': contactSettlements,
+          'contact_settlement_effects': contactSettlementEffects,
           'udhari_items': udhariItems,
           'udhari_quantities': udhariQuantities,
           'shared_spend_purposes': sharedSpendPurposes,
@@ -1194,7 +1546,7 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
 
       final manifest = {
         'format': 'borrowledger_backup',
-        'format_version': 2,
+        'format_version': 3,
         'app_version': AppInfoService.instance.fullVersion,
         'exported_at': exportData['exported_at'],
         'avatar_count': avatarFiles.length,

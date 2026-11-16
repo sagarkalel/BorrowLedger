@@ -418,6 +418,27 @@ class TransactionListItem extends StatelessWidget {
     bool isLend,
   ) {
     final colorScheme = Theme.of(context).colorScheme;
+    if (transaction.category == AppConstants.categorySplit &&
+        transaction.description?.startsWith('Split history: ') == true) {
+      return Row(
+        children: [
+          Text(
+            'Group participation',
+            style: TextStyle(
+              fontSize: 11,
+              color: colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Icon(
+            Icons.chevron_right_rounded,
+            size: 16,
+            color: colorScheme.onSurfaceVariant,
+          ),
+        ],
+      );
+    }
     return Row(
       children: [
         Column(

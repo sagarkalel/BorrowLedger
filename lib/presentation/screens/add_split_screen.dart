@@ -726,7 +726,7 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
               Widget identityRow() => Row(
                 children: [
                   Flexible(flex: 3, child: title),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 10),
                   ExcludeSemantics(
                     child: Text(
                       '·',
@@ -747,14 +747,17 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        if (stacked) ...[
-                          identityRow(),
+                        Row(
+                          children: [
+                            Expanded(child: identityRow()),
+                            if (!stacked) ...[const SizedBox(width: 8), amount],
+                          ],
+                        ),
+                        if (stacked)
                           Align(
                             alignment: Alignment.centerRight,
                             child: amount,
                           ),
-                        ] else
-                          identityRow(),
                         if (sharing != null) ...[
                           const SizedBox(height: 3),
                           sharing,
@@ -762,8 +765,6 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  amount,
                   const SizedBox(width: 4),
                   removeButton,
                 ],
@@ -2366,12 +2367,22 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
         allocationMode: _isPerBill
             ? SplitExpenseModel.perBillAllocation
             : SplitExpenseModel.legacyAllocation,
-        settlementRouteMode: _canUseSettlementRoute
+        settlementMode:
+            widget.split?.settlementMode ??
+            SplitExpenseModel.edgeLedgerSettlement,
+        settlementRouteMode:
+            widget.split?.settlementMode ==
+                SplitExpenseModel.reviewRequiredSettlement
+            ? widget.split!.settlementRouteMode
+            : _canUseSettlementRoute
             ? _settlementRouteMode
             : AppConstants.splitRouteOptimized,
         settlementMediatorContactId:
-            _canUseSettlementRoute &&
-                _settlementRouteMode == AppConstants.splitRouteMediator
+            widget.split?.settlementMode ==
+                SplitExpenseModel.reviewRequiredSettlement
+            ? widget.split!.settlementMediatorContactId
+            : _canUseSettlementRoute &&
+                  _settlementRouteMode == AppConstants.splitRouteMediator
             ? _settlementMediatorContactId
             : null,
       );

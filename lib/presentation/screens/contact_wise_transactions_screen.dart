@@ -99,6 +99,9 @@ class _ContactWiseTransactionsScreenState
   double _netBalance = 0;
   double _normalNetBalance = 0;
   double _splitNetBalance = 0;
+  double _unverifiedSplitNetBalance = 0;
+  int _unverifiedSplitCount = 0;
+  int _edgeGrossPaise = 0;
   ContactModel? _contact;
   TransactionSortOption _sortOption = TransactionSortOption.transactionDateDesc;
 
@@ -159,6 +162,17 @@ class _ContactWiseTransactionsScreenState
             (stats['normal_net_balance'] as num?)?.toDouble() ?? 0.0;
         _splitNetBalance =
             (stats['split_net_balance'] as num?)?.toDouble() ?? 0.0;
+        _unverifiedSplitNetBalance =
+            (stats['unverified_split_net_balance'] as num?)?.toDouble() ?? 0.0;
+        _unverifiedSplitCount =
+            (stats['unverified_split_count'] as num?)?.toInt() ?? 0;
+        final preview = await repo.getContactSettlementPreview(
+          widget.contactId!,
+        );
+        _edgeGrossPaise = preview.components.fold<int>(
+          0,
+          (sum, component) => sum + component.remainingPaise,
+        );
         _cashCount = stats['cash_count'] as int? ?? 0;
         _udhariCount = stats['udhari_count'] as int? ?? 0;
         _sharedSpendCount = stats['shared_spend_count'] as int? ?? 0;
@@ -317,7 +331,6 @@ class _ContactWiseTransactionsScreenState
 
   bool _isSplitHistoryOnly(TransactionModel transaction) {
     return transaction.category == AppConstants.categorySplit &&
-        transaction.isSettlement &&
         transaction.sourceType == AppConstants.sourceTypeSplit &&
         transaction.description?.startsWith(_splitHistoryDescriptionPrefix) ==
             true;
@@ -996,7 +1009,8 @@ class _ContactWiseTransactionsScreenState
     final colorScheme = theme.colorScheme;
     final hasDirectBalance = _normalNetBalance.abs() >= 0.01;
     final hasSplitBalance = _splitNetBalance.abs() >= 0.01;
-    final hasOutstandingBalance = hasDirectBalance || hasSplitBalance;
+    final hasOutstandingBalance =
+        hasDirectBalance || hasSplitBalance || _edgeGrossPaise > 0;
     final isNetZero = _netBalance.abs() < 0.01;
     final isSettled = !hasOutstandingBalance;
     final Color statusColor = isSettled || isNetZero
@@ -1116,6 +1130,20 @@ class _ContactWiseTransactionsScreenState
               hasSplitBalance) ...[
             const SizedBox(height: 12),
             _buildBalanceBreakdown(isDark),
+          ],
+          if (widget.contactId != null && _unverifiedSplitCount > 0) ...[
+            const SizedBox(height: 10),
+            Text(
+              _unverifiedSplitNetBalance.abs() >= 0.01
+                  ? 'Needs review • Unverified group balance: '
+                        '${CurrencyFormatter.format(_unverifiedSplitNetBalance.abs())}'
+                  : 'Needs review • Group participation',
+              style: TextStyle(
+                color: colorScheme.error,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ],
           if (widget.contactId != null && hasOutstandingBalance) ...[
             const SizedBox(height: 12),
@@ -1743,7 +1771,7 @@ class _ContactWiseTransactionsScreenState
         return [
           _formatDate(transaction.date),
           isSplitHistory
-              ? tr.settledBadge
+              ? 'Group participation'
               : isSettlement
               ? tr.settledBadge
               : transaction.type == AppConstants.typeLend
@@ -1759,7 +1787,7 @@ class _ContactWiseTransactionsScreenState
             ),
           ),
           isSplitHistory
-              ? tr.settled
+              ? '—'
               : _statementMoney(
                   transaction.type == AppConstants.typeLend
                       ? transaction.amount
@@ -2004,14 +2032,228 @@ class _ContactWiseTransactionsScreenState
         isZeroSettlement: isNetZero,
         onFullSettle: () {
           Navigator.pop(context);
-          _settleContactBalance(settleFull: true, amount: _netBalance.abs());
+          _showContactAllocationPreview(_netBalance.abs(), full: true);
         },
         onPartialSettle: (amount) {
           Navigator.pop(context);
-          _settleContactBalance(settleFull: false, amount: amount);
+          _showContactAllocationPreview(amount, full: false);
         },
       ),
     );
+  }
+
+  Future<void> _showContactAllocationPreview(
+    double amount, {
+    required bool full,
+    String settlementMethod = AppConstants.settlementMethodManual,
+    String? paymentReference,
+  }) async {
+    final contactId = widget.contactId;
+    if (contactId == null) return;
+    final repo = context.read<TransactionRepository>();
+    try {
+      final preview = await repo.getContactSettlementPreview(contactId);
+      if (!mounted) return;
+      if (settlementMethod == AppConstants.settlementMethodUpi &&
+          full &&
+          (preview.directNetPaise + preview.splitNetPaise).abs() !=
+              (amount * 100).round()) {
+        throw StateError(
+          'The balance changed after the UPI payment. '
+          'Review the recorded amount before settling.',
+        );
+      }
+      final netSign = preview.directNetPaise + preview.splitNetPaise >= 0
+          ? 1
+          : -1;
+      final components = full
+          ? preview.components
+          : preview.components
+                .where((item) => item.balanceSign == netSign)
+                .toList();
+      final positiveSplit = preview.components
+          .where((item) => item.balanceSign > 0)
+          .fold<int>(0, (sum, item) => sum + item.remainingPaise);
+      final negativeSplit = preview.components
+          .where((item) => item.balanceSign < 0)
+          .fold<int>(0, (sum, item) => sum + item.remainingPaise);
+      final internalOffset = positiveSplit < negativeSplit
+          ? positiveSplit
+          : negativeSplit;
+      final directSplitOffset =
+          preview.directNetPaise.sign != preview.splitNetPaise.sign
+          ? (preview.directNetPaise.abs() < preview.splitNetPaise.abs()
+                ? preview.directNetPaise.abs()
+                : preview.splitNetPaise.abs())
+          : 0;
+      final offsetPaise = full ? internalOffset + directSplitOffset : 0;
+      final cashPaise = full
+          ? (preview.directNetPaise + preview.splitNetPaise).abs()
+          : (amount * 100).round();
+      var left = (amount * 100).round();
+      final directAvailable = preview.directNetPaise.sign == netSign
+          ? preview.directNetPaise.abs()
+          : 0;
+      final directInitial = full
+          ? directAvailable
+          : (left < directAvailable ? left : directAvailable);
+      if (!full) left -= directInitial;
+      final directController = TextEditingController(
+        text: (directInitial / 100).toStringAsFixed(2),
+      );
+      final controllers = <int, TextEditingController>{};
+      for (final component in components) {
+        final initial = full
+            ? component.remainingPaise
+            : (left < component.remainingPaise
+                  ? left
+                  : component.remainingPaise);
+        controllers[component.obligationId] = TextEditingController(
+          text: (initial / 100).toStringAsFixed(2),
+        );
+        if (!full) left -= initial;
+      }
+      int? parsePaise(String raw) {
+        final value = raw.trim();
+        if (!RegExp(r'^\d+(?:\.\d{1,2})?$').hasMatch(value)) return null;
+        final parts = value.split('.');
+        return int.parse(parts.first) * 100 +
+            (parts.length == 1 ? 0 : int.parse(parts.last.padRight(2, '0')));
+      }
+
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(
+            full
+                ? 'Review full settlement'
+                : 'Allocate ${CurrencyFormatter.format(amount)}',
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Direct balance: ${CurrencyFormatter.format(preview.directNetPaise.abs() / 100)}',
+                ),
+                Text(
+                  'Cash transfer: ${CurrencyFormatter.format(cashPaise / 100)}',
+                ),
+                if (offsetPaise > 0)
+                  Text(
+                    'Balance offsets: ${CurrencyFormatter.format(offsetPaise / 100)}',
+                  ),
+                if (!full && directAvailable > 0)
+                  TextField(
+                    controller: directController,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: const InputDecoration(
+                      labelText: 'Apply to direct balance',
+                      prefixText: '₹ ',
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                ...components.map(
+                  (component) => Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${component.balanceSign > 0 ? 'You receive from' : 'You pay'} '
+                          '${_contact?.name ?? widget.contactName ?? 'contact'} • '
+                          '${component.splitTitle} • '
+                          '${CurrencyFormatter.format(component.remainingPaise / 100)} available',
+                        ),
+                        if (!full)
+                          TextField(
+                            controller: controllers[component.obligationId],
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Apply to this split',
+                              prefixText: '₹ ',
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (components.isEmpty)
+                  const Text('No eligible group obligations.'),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(AppLocalizations.of(context)!.cancel),
+            ),
+            FilledButton(
+              onPressed: () async {
+                var direct = 0;
+                final allocations = <int, int>{};
+                if (!full) {
+                  direct = directAvailable == 0
+                      ? 0
+                      : (parsePaise(directController.text) ?? -1);
+                  if (direct < 0 || direct > directAvailable) {
+                    showFailureSnackbar(
+                      context,
+                      'Check the direct allocation.',
+                    );
+                    return;
+                  }
+                  for (final component in components) {
+                    final applied = parsePaise(
+                      controllers[component.obligationId]!.text,
+                    );
+                    if (applied == null || applied > component.remainingPaise) {
+                      showFailureSnackbar(
+                        context,
+                        'Check each split allocation.',
+                      );
+                      return;
+                    }
+                    allocations[component.obligationId] = applied;
+                  }
+                  if (direct +
+                          allocations.values.fold<int>(0, (a, b) => a + b) !=
+                      (amount * 100).round()) {
+                    showFailureSnackbar(
+                      context,
+                      'Allocations must equal the payment amount.',
+                    );
+                    return;
+                  }
+                }
+                Navigator.pop(dialogContext);
+                await _settleContactBalance(
+                  settleFull: full,
+                  amount: amount,
+                  settlementMethod: settlementMethod,
+                  paymentReference: paymentReference,
+                  expectedPreviewToken: preview.token,
+                  directAllocationPaise: full ? null : direct,
+                  obligationAllocationsPaise: full ? null : allocations,
+                );
+              },
+              child: const Text('Confirm'),
+            ),
+          ],
+        ),
+      );
+      directController.dispose();
+      for (final controller in controllers.values) {
+        controller.dispose();
+      }
+    } catch (e) {
+      if (mounted) showFailureSnackbar(context, '$e');
+    }
   }
 
   Future<void> _showUpiActions() async {
@@ -2402,9 +2644,9 @@ class _ContactWiseTransactionsScreenState
     referenceController.dispose();
     if (confirmed != true || !mounted) return;
 
-    await _settleContactBalance(
-      settleFull: settleFull,
-      amount: amount,
+    await _showContactAllocationPreview(
+      amount,
+      full: settleFull,
       settlementMethod: AppConstants.settlementMethodUpi,
       paymentReference: reference.isEmpty ? null : reference,
     );
@@ -2415,6 +2657,9 @@ class _ContactWiseTransactionsScreenState
     required double amount,
     String settlementMethod = AppConstants.settlementMethodManual,
     String? paymentReference,
+    String? expectedPreviewToken,
+    int? directAllocationPaise,
+    Map<int, int>? obligationAllocationsPaise,
   }) async {
     final tr = AppLocalizations.of(context)!;
     try {
@@ -2426,6 +2671,9 @@ class _ContactWiseTransactionsScreenState
         offsetDescription: tr.directAndSplitBalanceOffset,
         settlementMethod: settlementMethod,
         paymentReference: paymentReference,
+        expectedPreviewToken: expectedPreviewToken,
+        directAllocationPaise: directAllocationPaise,
+        obligationAllocationsPaise: obligationAllocationsPaise,
       );
 
       if (mounted) {

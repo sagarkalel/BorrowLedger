@@ -84,7 +84,7 @@ class BorrowLedgerApp extends StatelessWidget {
                       },
                       child: MaterialApp(
                         title: tr?.appName,
-                        debugShowCheckedModeBanner: false,
+                        // debugShowCheckedModeBanner: false,
 
                         // Localization configuration
                         locale: locale,

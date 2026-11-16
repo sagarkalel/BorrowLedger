@@ -1,6 +1,8 @@
 class SplitExpenseModel {
   static const legacyAllocation = 'legacy';
   static const perBillAllocation = 'per_bill';
+  static const edgeLedgerSettlement = 'edge_ledger';
+  static const reviewRequiredSettlement = 'review_required';
   final int? id;
   final String title;
   final double totalAmount;
@@ -9,6 +11,7 @@ class SplitExpenseModel {
   final DateTime date;
   final String status; // pending, settled
   final String allocationMode;
+  final String settlementMode;
   final String settlementRouteMode;
   final int? settlementMediatorContactId;
   final DateTime createdAt;
@@ -17,6 +20,7 @@ class SplitExpenseModel {
   // For joined queries
   final List<SplitParticipantModel>? participants;
   final List<SplitBillModel>? bills;
+  final List<SplitObligationModel>? obligations;
 
   SplitExpenseModel({
     this.id,
@@ -27,12 +31,14 @@ class SplitExpenseModel {
     required this.date,
     required this.status,
     this.allocationMode = legacyAllocation,
+    this.settlementMode = edgeLedgerSettlement,
     this.settlementRouteMode = 'optimized',
     this.settlementMediatorContactId,
     DateTime? createdAt,
     DateTime? updatedAt,
     this.participants,
     this.bills,
+    this.obligations,
   }) : createdAt = createdAt ?? DateTime.now(),
        updatedAt = updatedAt ?? DateTime.now();
 
@@ -46,6 +52,7 @@ class SplitExpenseModel {
       'date': date.toIso8601String(),
       'status': status,
       'allocation_mode': allocationMode,
+      'settlement_mode': settlementMode,
       'settlement_route_mode': settlementRouteMode,
       'settlement_mediator_contact_id': settlementMediatorContactId,
       'created_at': createdAt.toIso8601String(),
@@ -63,6 +70,8 @@ class SplitExpenseModel {
       date: DateTime.parse(map['date'] as String),
       status: map['status'] as String,
       allocationMode: map['allocation_mode'] as String? ?? legacyAllocation,
+      settlementMode:
+          map['settlement_mode'] as String? ?? reviewRequiredSettlement,
       settlementRouteMode:
           map['settlement_route_mode'] as String? ?? 'optimized',
       settlementMediatorContactId:
@@ -81,6 +90,7 @@ class SplitExpenseModel {
     DateTime? date,
     String? status,
     String? allocationMode,
+    String? settlementMode,
     String? settlementRouteMode,
     int? settlementMediatorContactId,
     bool clearSettlementMediatorContactId = false,
@@ -88,6 +98,7 @@ class SplitExpenseModel {
     DateTime? updatedAt,
     List<SplitParticipantModel>? participants,
     List<SplitBillModel>? bills,
+    List<SplitObligationModel>? obligations,
   }) {
     return SplitExpenseModel(
       id: id ?? this.id,
@@ -98,6 +109,7 @@ class SplitExpenseModel {
       date: date ?? this.date,
       status: status ?? this.status,
       allocationMode: allocationMode ?? this.allocationMode,
+      settlementMode: settlementMode ?? this.settlementMode,
       settlementRouteMode: settlementRouteMode ?? this.settlementRouteMode,
       settlementMediatorContactId: clearSettlementMediatorContactId
           ? null
@@ -106,6 +118,7 @@ class SplitExpenseModel {
       updatedAt: updatedAt ?? this.updatedAt,
       participants: participants ?? this.participants,
       bills: bills ?? this.bills,
+      obligations: obligations ?? this.obligations,
     );
   }
 }
@@ -316,4 +329,119 @@ class SplitParticipantModel {
       contactAvatar: contactAvatar ?? this.contactAvatar,
     );
   }
+}
+
+/// A fixed transfer required to settle a group expense. A null participant ID
+/// denotes the current user.
+class SplitObligationModel {
+  final int? id;
+  final int splitId;
+  final int? fromParticipantId;
+  final int? toParticipantId;
+  final int amountPaise;
+  final int paidPaise;
+  final int routeOrder;
+  final String? fromName;
+  final String? toName;
+
+  const SplitObligationModel({
+    this.id,
+    required this.splitId,
+    required this.fromParticipantId,
+    required this.toParticipantId,
+    required this.amountPaise,
+    this.paidPaise = 0,
+    this.routeOrder = 0,
+    this.fromName,
+    this.toName,
+  });
+
+  int get remainingPaise => amountPaise - paidPaise;
+  bool get affectsUser => fromParticipantId == null || toParticipantId == null;
+  bool get userReceives => toParticipantId == null;
+
+  Map<String, dynamic> toMap() => {
+    'id': id,
+    'split_id': splitId,
+    'from_participant_id': fromParticipantId,
+    'to_participant_id': toParticipantId,
+    'amount_paise': amountPaise,
+    'route_order': routeOrder,
+  };
+
+  factory SplitObligationModel.fromMap(Map<String, dynamic> map) =>
+      SplitObligationModel(
+        id: map['id'] as int?,
+        splitId: map['split_id'] as int,
+        fromParticipantId: map['from_participant_id'] as int?,
+        toParticipantId: map['to_participant_id'] as int?,
+        amountPaise: (map['amount_paise'] as num).toInt(),
+        paidPaise: ((map['paid_paise'] as num?) ?? 0).toInt(),
+        routeOrder: ((map['route_order'] as num?) ?? 0).toInt(),
+        fromName: map['from_name'] as String?,
+        toName: map['to_name'] as String?,
+      );
+
+  SplitObligationModel copyWith({
+    int? id,
+    int? splitId,
+    int? fromParticipantId,
+    int? toParticipantId,
+    int? amountPaise,
+    int? paidPaise,
+    int? routeOrder,
+    String? fromName,
+    String? toName,
+  }) => SplitObligationModel(
+    id: id ?? this.id,
+    splitId: splitId ?? this.splitId,
+    fromParticipantId: fromParticipantId ?? this.fromParticipantId,
+    toParticipantId: toParticipantId ?? this.toParticipantId,
+    amountPaise: amountPaise ?? this.amountPaise,
+    paidPaise: paidPaise ?? this.paidPaise,
+    routeOrder: routeOrder ?? this.routeOrder,
+    fromName: fromName ?? this.fromName,
+    toName: toName ?? this.toName,
+  );
+}
+
+class SplitPaymentEventModel {
+  final int? id;
+  final int obligationId;
+  final int amountPaise;
+  final String sourceType;
+  final int? sourceId;
+  final int? reversesEventId;
+  final DateTime date;
+
+  const SplitPaymentEventModel({
+    this.id,
+    required this.obligationId,
+    required this.amountPaise,
+    required this.sourceType,
+    this.sourceId,
+    this.reversesEventId,
+    required this.date,
+  });
+
+  Map<String, dynamic> toMap() => {
+    'id': id,
+    'obligation_id': obligationId,
+    'amount_paise': amountPaise,
+    'source_type': sourceType,
+    'source_id': sourceId,
+    'reverses_event_id': reversesEventId,
+    'date': date.toIso8601String(),
+  };
+
+  factory SplitPaymentEventModel.fromMap(Map<String, dynamic> map) =>
+      SplitPaymentEventModel(
+        id: map['id'] as int?,
+        obligationId: map['obligation_id'] as int,
+        amountPaise: (map['amount_paise'] as num).toInt(),
+        sourceType: map['source_type'] as String,
+        sourceId: map['source_id'] as int?,
+        reversesEventId: map['reverses_event_id'] as int?,
+        date: DateTime.parse(map['date'] as String),
+      );
 }

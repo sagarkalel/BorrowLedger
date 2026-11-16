@@ -2,6 +2,7 @@ import 'package:borrow_ledger/core/constants/app_constants.dart';
 import 'package:borrow_ledger/core/utils/split_settlement_calculator.dart';
 import 'package:borrow_ledger/data/models/split_model.dart';
 import 'package:borrow_ledger/data/models/transaction_model.dart';
+import 'package:borrow_ledger/data/repositories/split_settlement_store.dart';
 import 'package:sqflite/sqflite.dart' as sqflite;
 
 class SplitTransactionSyncHelper {
@@ -13,10 +14,103 @@ class SplitTransactionSyncHelper {
     final split = await getSplitWithParticipantsInTransaction(txn, splitId);
     if (split == null) return;
 
-    await deleteGeneratedTransactionsInTransaction(txn, splitId);
+    // Historical payments without directed evidence must retain their recorded
+    // balances until they have been reviewed. Sync must not reinterpret them.
+    if (split.settlementMode == SplitExpenseModel.reviewRequiredSettlement) {
+      return;
+    }
 
     final participants = split.participants ?? const <SplitParticipantModel>[];
     final syncedAt = refreshPendingActivity ? DateTime.now() : split.updatedAt;
+
+    if (split.settlementMode == SplitExpenseModel.edgeLedgerSettlement) {
+      final existing = await txn.query(
+        'transactions',
+        where: 'source_type = ? AND source_id = ? AND transaction_category = ?',
+        whereArgs: [
+          AppConstants.sourceTypeSplit,
+          splitId,
+          AppConstants.categorySplit,
+        ],
+      );
+      final retainedIds = <int>{};
+      final obligations = await SplitSettlementStore.getObligations(
+        txn,
+        splitId,
+      );
+      for (final obligation in obligations) {
+        if (obligation.remainingPaise < 0 ||
+            obligation.remainingPaise > obligation.amountPaise) {
+          throw StateError('Group settlement ledger is inconsistent.');
+        }
+        if (!obligation.affectsUser || obligation.remainingPaise == 0) continue;
+        final participantId =
+            obligation.fromParticipantId ?? obligation.toParticipantId;
+        final participant = participants
+            .where((item) => item.id == participantId)
+            .firstOrNull;
+        if (participant == null) {
+          throw StateError('Group settlement participant is missing.');
+        }
+        final type = obligation.userReceives
+            ? AppConstants.typeLend
+            : AppConstants.typeBorrow;
+        final old = existing
+            .where(
+              (row) =>
+                  row['contact_id'] == participant.contactId &&
+                  row['type'] == type &&
+                  !retainedIds.contains(row['id']),
+            )
+            .firstOrNull;
+        if (old == null) {
+          await _createGeneratedTransactionInTransaction(
+            txn,
+            split: split,
+            participant: participant,
+            type: type,
+            amount: obligation.remainingPaise / 100,
+            updatedAt: syncedAt,
+          );
+        } else {
+          retainedIds.add(old['id'] as int);
+          await txn.update(
+            'transactions',
+            {
+              'amount': obligation.remainingPaise / 100,
+              'description': 'Split: ${split.title}',
+              'date': split.date.toIso8601String(),
+              'updated_at': syncedAt.toIso8601String(),
+            },
+            where: 'id = ?',
+            whereArgs: [old['id']],
+          );
+        }
+      }
+      for (final row in existing) {
+        if (!retainedIds.contains(row['id'])) {
+          await txn.delete(
+            'transactions',
+            where: 'id = ?',
+            whereArgs: [row['id']],
+          );
+        }
+      }
+      await txn.update(
+        'split_expenses',
+        {
+          'status': obligations.every((item) => item.remainingPaise == 0)
+              ? AppConstants.statusSettled
+              : AppConstants.statusPending,
+        },
+        where: 'id = ?',
+        whereArgs: [splitId],
+      );
+      await _markSplitTransactionsSyncedInTransaction(txn, splitId, syncedAt);
+      return;
+    }
+
+    await deleteGeneratedTransactionsInTransaction(txn, splitId);
 
     if (participants.isEmpty || split.status == AppConstants.statusSettled) {
       await _markSplitTransactionsSyncedInTransaction(txn, splitId, syncedAt);
@@ -99,6 +193,7 @@ class SplitTransactionSyncHelper {
     return SplitExpenseModel.fromMap(splitRows.first).copyWith(
       participants: participantRows.map(SplitParticipantModel.fromMap).toList(),
       bills: billRows.map(SplitBillModel.fromMap).toList(),
+      obligations: await SplitSettlementStore.getObligations(txn, splitId),
     );
   }
 

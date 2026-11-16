@@ -1,6 +1,7 @@
 import 'package:borrow_ledger/core/constants/app_functions.dart';
 import 'package:borrow_ledger/core/utils/currency_formatter.dart';
 import 'package:borrow_ledger/core/utils/split_settlement_calculator.dart';
+import 'package:borrow_ledger/core/utils/split_obligation_calculator.dart';
 import 'package:borrow_ledger/data/models/split_model.dart';
 import 'package:borrow_ledger/l10n/app_localizations.dart';
 import 'package:borrow_ledger/presentation/screens/add_split_screen.dart';
@@ -434,6 +435,12 @@ class _SplitsScreenState extends State<SplitsScreen>
 
   // Helper to calculate balance (what user gets back or needs to give)
   double _calculateBalance(SplitExpenseModel split) {
+    if (split.settlementMode == SplitExpenseModel.edgeLedgerSettlement) {
+      return SplitObligationCalculator.userBalance(
+            split.obligations ?? <SplitObligationModel>[],
+          ) /
+          100;
+    }
     final participants = split.participants ?? [];
     return SplitSettlementCalculator.userBalance(split, participants);
   }
@@ -448,6 +455,11 @@ class _SplitsScreenState extends State<SplitsScreen>
     final colorScheme = Theme.of(context).colorScheme;
 
     final participants = split.participants ?? [];
+    final obligations = split.obligations ?? <SplitObligationModel>[];
+    final edgeLedger =
+        split.settlementMode == SplitExpenseModel.edgeLedgerSettlement;
+    final needsReview =
+        split.settlementMode == SplitExpenseModel.reviewRequiredSettlement;
     final isSettled = split.status == AppConstants.statusSettled;
     final statusColor = isSettled
         ? AppTheme.successColor
@@ -468,20 +480,36 @@ class _SplitsScreenState extends State<SplitsScreen>
       split,
       participants,
     );
-    final totalPendingCount = settlements
-        .where((s) => s.remainingAmount > 0 && s.settledAmount == 0)
-        .length;
+    final totalPendingCount = edgeLedger
+        ? obligations
+              .where((o) => o.remainingPaise > 0 && o.paidPaise == 0)
+              .length
+        : settlements
+              .where((s) => s.remainingAmount > 0 && s.settledAmount == 0)
+              .length;
 
-    final totalPaidCount = settlements
-        .where((s) => s.remainingAmount <= 0)
-        .length;
+    final totalPaidCount = edgeLedger
+        ? obligations.where((o) => o.remainingPaise == 0).length
+        : settlements.where((s) => s.remainingAmount <= 0).length;
 
-    final partiallyPaidCount = settlements
-        .where((s) => s.remainingAmount > 0 && s.settledAmount > 0)
-        .length;
+    final partiallyPaidCount = edgeLedger
+        ? obligations
+              .where((o) => o.remainingPaise > 0 && o.paidPaise > 0)
+              .length
+        : settlements
+              .where((s) => s.remainingAmount > 0 && s.settledAmount > 0)
+              .length;
 
-    final totalExpected = collectionProgress.totalExpected;
-    final paymentProgress = collectionProgress.fraction;
+    final totalExpected = edgeLedger
+        ? SplitObligationCalculator.totalExpected(obligations) / 100
+        : collectionProgress.totalExpected;
+    final paymentProgress = edgeLedger
+        ? (totalExpected == 0
+              ? 1.0
+              : SplitObligationCalculator.totalPaid(obligations) /
+                    100 /
+                    totalExpected)
+        : collectionProgress.fraction;
 
     return Card(
       margin: EdgeInsets.zero,
@@ -552,14 +580,35 @@ class _SplitsScreenState extends State<SplitsScreen>
                     ),
                   ),
                   const SizedBox(width: 12),
-                  _buildSplitAmountSection(
-                    context,
-                    balance: balance,
-                    totalAmount: split.totalAmount,
-                    color: directionColor,
-                    isPositive: isPositive,
-                    isSettled: isSettled,
-                  ),
+                  if (needsReview)
+                    Text(
+                      'Needs review',
+                      style: TextStyle(
+                        color: colorScheme.error,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    )
+                  else if (edgeLedger && !isSettled && balance.abs() < 0.005)
+                    Column(crossAxisAlignment: CrossAxisAlignment.end,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(CurrencyFormatter.format(split.totalAmount),
+                          style: TextStyle(fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: colorScheme.onSurface)),
+                        Text('No personal balance',
+                          style: TextStyle(fontSize: 9,
+                            color: colorScheme.onSurfaceVariant)),
+                      ])
+                  else
+                    _buildSplitAmountSection(
+                      context,
+                      balance: balance,
+                      totalAmount: split.totalAmount,
+                      color: directionColor,
+                      isPositive: isPositive,
+                      isSettled: isSettled,
+                    ),
                   Icon(
                     Icons.chevron_right_rounded,
                     size: 18,
@@ -568,7 +617,7 @@ class _SplitsScreenState extends State<SplitsScreen>
                 ],
               ),
 
-              if (!isSettled && totalExpected > 0) ...[
+              if (!needsReview && !isSettled && totalExpected > 0) ...[
                 const SizedBox(height: 8),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(999),
@@ -585,9 +634,10 @@ class _SplitsScreenState extends State<SplitsScreen>
                 ),
               ],
 
-              if (totalPaidCount > 0 ||
-                  partiallyPaidCount > 0 ||
-                  totalPendingCount > 0) ...[
+              if (!needsReview &&
+                  (totalPaidCount > 0 ||
+                      partiallyPaidCount > 0 ||
+                      totalPendingCount > 0)) ...[
                 const SizedBox(height: 7),
                 Wrap(
                   spacing: 5,

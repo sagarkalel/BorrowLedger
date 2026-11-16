@@ -15,6 +15,8 @@ class ContactSummary {
   final double splitLent;
   final double splitBorrowed;
   final double splitNet;
+  final double unverifiedSplitNet;
+  final int unverifiedSplitCount;
 
   ContactSummary({
     required this.contact,
@@ -33,6 +35,8 @@ class ContactSummary {
     this.splitLent = 0,
     this.splitBorrowed = 0,
     this.splitNet = 0,
+    this.unverifiedSplitNet = 0,
+    this.unverifiedSplitCount = 0,
   });
 }
 

@@ -479,6 +479,10 @@ class BorrowLendCubit extends Cubit<BorrowLendState> {
       final splitLent = (summary['split_lent'] as num?)?.toDouble() ?? 0.0;
       final splitBorrowed =
           (summary['split_borrowed'] as num?)?.toDouble() ?? 0.0;
+      final unverifiedSplitNet =
+          (summary['unverified_split_net'] as num?)?.toDouble() ?? 0.0;
+      final unverifiedSplitCount =
+          (summary['unverified_split_count'] as num?)?.toInt() ?? 0;
       final netBalance = totalLent - totalBorrowed;
 
       contacts.add(
@@ -504,6 +508,8 @@ class BorrowLendCubit extends Cubit<BorrowLendState> {
           splitLent: splitLent,
           splitBorrowed: splitBorrowed,
           splitNet: splitLent - splitBorrowed,
+          unverifiedSplitNet: unverifiedSplitNet,
+          unverifiedSplitCount: unverifiedSplitCount,
         ),
       );
     }

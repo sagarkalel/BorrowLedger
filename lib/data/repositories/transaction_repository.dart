@@ -9,6 +9,7 @@ import 'package:borrow_ledger/data/models/split_model.dart';
 import 'package:borrow_ledger/core/utils/transaction_sort_option.dart';
 import 'package:borrow_ledger/data/models/transaction_model.dart';
 import 'package:borrow_ledger/data/repositories/split_transaction_sync_helper.dart';
+import 'package:borrow_ledger/data/repositories/split_settlement_store.dart';
 import 'package:sqflite/sqflite.dart' as sqflite;
 
 import '../database/database_helper.dart';
@@ -36,6 +37,38 @@ class ContactSettlementResult {
   });
 }
 
+class ContactSettlementComponent {
+  final int obligationId;
+  final int splitId;
+  final int participantId;
+  final int remainingPaise;
+  final int balanceSign;
+  final String splitTitle;
+
+  const ContactSettlementComponent({
+    required this.obligationId,
+    required this.splitId,
+    required this.participantId,
+    required this.remainingPaise,
+    required this.balanceSign,
+    required this.splitTitle,
+  });
+}
+
+class ContactSettlementPreview {
+  final int directNetPaise;
+  final int splitNetPaise;
+  final List<ContactSettlementComponent> components;
+  final String token;
+
+  const ContactSettlementPreview({
+    required this.directNetPaise,
+    required this.splitNetPaise,
+    required this.components,
+    required this.token,
+  });
+}
+
 class TransactionRepository {
   final DatabaseHelper _dbHelper = DatabaseHelper();
   static const String _splitHistoryDescriptionPrefix = 'Split history: ';
@@ -46,8 +79,30 @@ class TransactionRepository {
     AppConstants.sourceTypeContactSettlementOffsetLegacy,
   ];
 
+  static bool _isLedgerManagedSource(String? sourceType) =>
+      sourceType == AppConstants.sourceTypeSplit ||
+      _hiddenContactSettlementSourceTypes.contains(sourceType);
+
   String get _visibleUserTransactionCondition =>
-      '(t.source_type IS NULL OR t.source_type NOT IN (?, ?, ?, ?))';
+      '''(t.source_type IS NULL OR t.source_type NOT IN (?, ?, ?, ?))
+      AND NOT (t.transaction_category = 'split'
+        AND t.source_type = 'split'
+        AND EXISTS (SELECT 1 FROM split_expenses se
+          WHERE se.id = t.source_id
+            AND se.settlement_mode = 'review_required'))''';
+
+  static const String _verifiedBalanceCondition = '''
+    NOT (transaction_category = 'split' AND source_type = 'split'
+      AND EXISTS (SELECT 1 FROM split_expenses se
+        WHERE se.id = transactions.source_id
+          AND se.settlement_mode = 'review_required'))
+  ''';
+  static const String _verifiedAliasedBalanceCondition = '''
+    NOT (t.transaction_category = 'split' AND t.source_type = 'split'
+      AND EXISTS (SELECT 1 FROM split_expenses se
+        WHERE se.id = t.source_id
+          AND se.settlement_mode = 'review_required'))
+  ''';
 
   void _addHiddenSettlementArgs(List<dynamic> args) {
     args.addAll(_hiddenContactSettlementSourceTypes);
@@ -57,7 +112,92 @@ class TransactionRepository {
      WRITE OPERATIONS
   ======================== */
 
+  Future<ContactSettlementPreview> getContactSettlementPreview(int contactId) {
+    return _dbHelper.transaction(
+      (txn) => _getContactSettlementPreviewInTransaction(txn, contactId),
+    );
+  }
+
+  Future<ContactSettlementPreview> _getContactSettlementPreviewInTransaction(
+    sqflite.Transaction txn,
+    int contactId,
+  ) async {
+    final balances = await _getContactSettlementBalancesInTransaction(
+      txn,
+      contactId,
+    );
+    final rows = await txn.rawQuery(
+      '''
+      SELECT o.id, o.split_id, o.amount_paise,
+        COALESCE((SELECT SUM(e.amount_paise) FROM split_payment_events e
+          WHERE e.obligation_id = o.id), 0) AS paid_paise,
+        o.from_participant_id, o.to_participant_id, se.title
+      FROM split_obligations o
+      JOIN split_expenses se ON se.id = o.split_id
+      LEFT JOIN split_participants pf ON pf.id = o.from_participant_id
+      LEFT JOIN split_participants pt ON pt.id = o.to_participant_id
+      WHERE se.settlement_mode = ?
+        AND ((o.from_participant_id IS NULL AND pt.contact_id = ?) OR
+             (o.to_participant_id IS NULL AND pf.contact_id = ?))
+      ORDER BY datetime(se.date) ASC, o.split_id ASC, o.route_order ASC
+    ''',
+      [SplitExpenseModel.edgeLedgerSettlement, contactId, contactId],
+    );
+    final components = rows
+        .map(
+          (row) => ContactSettlementComponent(
+            obligationId: row['id'] as int,
+            splitId: row['split_id'] as int,
+            participantId:
+                (row['from_participant_id'] ?? row['to_participant_id']) as int,
+            remainingPaise:
+                (row['amount_paise'] as num).toInt() -
+                (row['paid_paise'] as num).toInt(),
+            balanceSign: row['to_participant_id'] == null ? 1 : -1,
+            splitTitle: row['title'] as String,
+          ),
+        )
+        .where((item) => item.remainingPaise > 0)
+        .toList();
+    final direct = (balances.directNet * 100).round();
+    final split = (balances.splitNet * 100).round();
+    final routedSplit = components.fold<int>(
+      0,
+      (sum, component) =>
+          sum + component.balanceSign * component.remainingPaise,
+    );
+    if (routedSplit != split) {
+      throw StateError('Group obligations do not match the contact balance.');
+    }
+    final directRows = await txn.query(
+      'transactions',
+      columns: ['id', 'type', 'amount', 'paid_amount', 'updated_at'],
+      where: 'contact_id = ? AND transaction_category != ?',
+      whereArgs: [contactId, AppConstants.categorySplit],
+      orderBy: 'id ASC',
+    );
+    final directVersion = directRows
+        .map(
+          (row) =>
+              '${row['id']}:${row['type']}:${row['amount']}:'
+              '${row['paid_amount']}:${row['updated_at']}',
+        )
+        .join(',');
+    final token =
+        '$direct:$split:$directVersion:'
+        '${components.map((item) => '${item.obligationId}=${item.remainingPaise}').join(',')}';
+    return ContactSettlementPreview(
+      directNetPaise: direct,
+      splitNetPaise: split,
+      components: components,
+      token: token,
+    );
+  }
+
   Future<int> createTransaction(TransactionModel transaction) async {
+    if (_isLedgerManagedSource(transaction.sourceType)) {
+      throw StateError('Ledger transactions must be created by their source.');
+    }
     log(
       'TransactionRepository: Creating ${transaction.category} transaction - ${transaction.type}',
     );
@@ -66,17 +206,48 @@ class TransactionRepository {
 
   Future<int> updateTransaction(TransactionModel transaction) async {
     log('TransactionRepository: Updating transaction ID: ${transaction.id}');
-    return _dbHelper.update(
-      'transactions',
-      transaction.copyWith(updatedAt: DateTime.now()).toMap(),
-      where: 'id = ?',
-      whereArgs: [transaction.id],
-    );
+    return _dbHelper.transaction((txn) async {
+      final existing = await txn.query(
+        'transactions',
+        columns: ['source_type'],
+        where: 'id = ?',
+        whereArgs: [transaction.id],
+        limit: 1,
+      );
+      if (existing.isEmpty) return 0;
+      if (_isLedgerManagedSource(existing.single['source_type'] as String?) ||
+          _isLedgerManagedSource(transaction.sourceType)) {
+        throw StateError(
+          'Ledger transactions must be changed at their source.',
+        );
+      }
+      return txn.update(
+        'transactions',
+        transaction.copyWith(updatedAt: DateTime.now()).toMap(),
+        where: 'id = ?',
+        whereArgs: [transaction.id],
+      );
+    });
   }
 
   Future<int> deleteTransaction(int id) async {
     log('TransactionRepository: Deleting transaction ID: $id');
-    return _dbHelper.delete('transactions', where: 'id = ?', whereArgs: [id]);
+    return _dbHelper.transaction((txn) async {
+      final existing = await txn.query(
+        'transactions',
+        columns: ['source_type'],
+        where: 'id = ?',
+        whereArgs: [id],
+        limit: 1,
+      );
+      if (existing.isEmpty) return 0;
+      if (_isLedgerManagedSource(existing.single['source_type'] as String?)) {
+        throw StateError(
+          'Ledger transactions must be changed at their source.',
+        );
+      }
+      return txn.delete('transactions', where: 'id = ?', whereArgs: [id]);
+    });
   }
 
   Future<ContactSettlementResult> settleContactBalance({
@@ -88,8 +259,27 @@ class TransactionRepository {
     String settlementMethod = AppConstants.settlementMethodManual,
     String? paymentReference,
     DateTime? date,
+    String? expectedPreviewToken,
+    int? directAllocationPaise,
+    Map<int, int>? obligationAllocationsPaise,
   }) async {
+    if (!amount.isFinite ||
+        amount < 0 ||
+        ((amount * 100).round() / 100 - amount).abs() > 0.0000001) {
+      throw ArgumentError('Settlement amount must be in exact paise.');
+    }
     return _dbHelper.transaction((txn) async {
+      if (expectedPreviewToken != null) {
+        final latest = await _getContactSettlementPreviewInTransaction(
+          txn,
+          contactId,
+        );
+        if (latest.token != expectedPreviewToken) {
+          throw StateError(
+            'The balances changed. Review the settlement again.',
+          );
+        }
+      }
       final balances = await _getContactSettlementBalancesInTransaction(
         txn,
         contactId,
@@ -98,17 +288,29 @@ class TransactionRepository {
       final splitNet = balances.splitNet;
       final net = directNet + splitNet;
       final effectiveDate = date ?? DateTime.now();
+      if (settlementMethod == AppConstants.settlementMethodUpi &&
+          settleFull &&
+          (amount * 100).round() != (net.abs() * 100).round()) {
+        throw StateError('The balance changed after the UPI payment.');
+      }
 
       if (directNet.abs() <= SplitSettlementCalculator.tolerance &&
           splitNet.abs() <= SplitSettlementCalculator.tolerance) {
-        return const ContactSettlementResult();
+        final preview = await _getContactSettlementPreviewInTransaction(
+          txn,
+          contactId,
+        );
+        if (preview.components.isEmpty) {
+          return const ContactSettlementResult();
+        }
       }
 
       final isFullSettlement =
-          settleFull ||
+          (settleFull && obligationAllocationsPaise == null) ||
           (net.abs() > SplitSettlementCalculator.tolerance &&
               (amount - net.abs()).abs() <=
-                  SplitSettlementCalculator.tolerance);
+                  SplitSettlementCalculator.tolerance &&
+              obligationAllocationsPaise == null);
 
       if (isFullSettlement ||
           net.abs() <= SplitSettlementCalculator.tolerance) {
@@ -142,6 +344,8 @@ class TransactionRepository {
         settlementMethod: settlementMethod,
         paymentReference: paymentReference,
         date: effectiveDate,
+        directAllocationPaise: directAllocationPaise,
+        obligationAllocationsPaise: obligationAllocationsPaise,
       );
     });
   }
@@ -793,7 +997,10 @@ class TransactionRepository {
   }) async {
     final normalizedCategory = category == 'cash_udhari' ? null : category;
     final search = searchQuery?.trim();
-    final whereConditions = <String>['t.date < ?'];
+    final whereConditions = <String>[
+      't.date < ?',
+      _verifiedAliasedBalanceCondition,
+    ];
     final args = <dynamic>[before.toIso8601String()];
 
     if (normalizedCategory != null) {
@@ -834,7 +1041,11 @@ class TransactionRepository {
     DateTime before, {
     String? category,
   }) async {
-    final whereConditions = <String>['contact_id = ?', 'date < ?'];
+    final whereConditions = <String>[
+      'contact_id = ?',
+      'date < ?',
+      _verifiedBalanceCondition,
+    ];
     final args = <dynamic>[contactId, before.toIso8601String()];
 
     if (category != null) {
@@ -878,13 +1089,26 @@ class TransactionRepository {
         FROM split_expenses se
         INNER JOIN split_participants sp ON se.id = sp.split_id
         WHERE sp.contact_id = ?
-          AND NOT EXISTS (
+          AND (se.settlement_mode = 'review_required' OR NOT EXISTS (
             SELECT 1
             FROM transactions t
             WHERE t.contact_id = sp.contact_id
               AND t.transaction_category = ?
               AND t.source_type = ?
               AND t.source_id = se.id
+          ))
+          AND NOT EXISTS (
+            SELECT 1 FROM split_payment_events pe
+            JOIN split_obligations o ON o.id = pe.obligation_id
+            LEFT JOIN split_participants pf ON pf.id = o.from_participant_id
+            LEFT JOIN split_participants pt ON pt.id = o.to_participant_id
+            WHERE o.split_id = se.id AND pe.amount_paise > 0
+              AND pe.source_type IN ('group_detail', 'group_bulk_confirmed',
+                'legacy_review_manual')
+              AND NOT EXISTS (SELECT 1 FROM split_payment_events rev
+                WHERE rev.reverses_event_id = pe.id)
+              AND ((o.from_participant_id IS NULL AND pt.contact_id = sp.contact_id)
+                OR (o.to_participant_id IS NULL AND pf.contact_id = sp.contact_id))
           )
       )
       SELECT
@@ -918,6 +1142,39 @@ class TransactionRepository {
     );
 
     final row = result.first;
+    final unverifiedSplitRows = await _dbHelper.rawQuery(
+      '''
+      SELECT COUNT(*) AS count
+      FROM split_participants sp
+      JOIN split_expenses se ON se.id = sp.split_id
+      WHERE sp.contact_id = ? AND se.settlement_mode = ?
+      ''',
+      [contactId, SplitExpenseModel.reviewRequiredSettlement],
+    );
+    final unverifiedSplitCount =
+        (unverifiedSplitRows.single['count'] as int?) ?? 0;
+    final unverifiedRows = await _dbHelper.rawQuery(
+      '''
+      SELECT
+        COALESCE(SUM(CASE WHEN t.type = ? THEN t.amount ELSE 0 END), 0) AS lent,
+        COALESCE(SUM(CASE WHEN t.type = ? THEN t.amount ELSE 0 END), 0) AS borrowed
+      FROM transactions t
+      JOIN split_expenses se ON se.id = t.source_id
+      WHERE t.contact_id = ? AND t.source_type = ?
+        AND t.transaction_category = ? AND se.settlement_mode = ?
+    ''',
+      [
+        AppConstants.typeLend,
+        AppConstants.typeBorrow,
+        contactId,
+        AppConstants.sourceTypeSplit,
+        AppConstants.categorySplit,
+        SplitExpenseModel.reviewRequiredSettlement,
+      ],
+    );
+    final unverifiedLent = (unverifiedRows.single['lent'] as num).toDouble();
+    final unverifiedBorrowed = (unverifiedRows.single['borrowed'] as num)
+        .toDouble();
     final hiddenSettlementResult = await _dbHelper.rawQuery(
       '''
       SELECT COUNT(*) AS count
@@ -941,20 +1198,44 @@ class TransactionRepository {
       ''',
       [contactId],
     );
+    final groupPaymentCountRows = await _dbHelper.rawQuery(
+      '''
+      SELECT COUNT(*) AS count FROM split_payment_events pe
+      JOIN split_obligations o ON o.id = pe.obligation_id
+      LEFT JOIN split_participants pf ON pf.id = o.from_participant_id
+      LEFT JOIN split_participants pt ON pt.id = o.to_participant_id
+      WHERE pe.amount_paise > 0
+        AND pe.source_type IN ('group_detail', 'group_bulk_confirmed', 'legacy_review_manual')
+        AND NOT EXISTS (SELECT 1 FROM split_payment_events rev
+          WHERE rev.reverses_event_id = pe.id)
+        AND (o.from_participant_id IS NULL OR o.to_participant_id IS NULL)
+        AND COALESCE(pt.contact_id, pf.contact_id) = ?
+    ''',
+      [contactId],
+    );
+    final groupPaymentCount =
+        (groupPaymentCountRows.single['count'] as int?) ?? 0;
     final hiddenSettlementCount =
         (hiddenSettlementResult.first['count'] as int?) ?? 0;
     final settlementEventCount =
         (settlementEventResult.first['count'] as int?) ?? 0;
-    final totalLent = (row['total_lent'] as num?)?.toDouble() ?? 0.0;
-    final totalBorrowed = (row['total_borrowed'] as num?)?.toDouble() ?? 0.0;
-    final splitLent = (row['split_lent'] as num?)?.toDouble() ?? 0.0;
-    final splitBorrowed = (row['split_borrowed'] as num?)?.toDouble() ?? 0.0;
+    final totalLent =
+        ((row['total_lent'] as num?)?.toDouble() ?? 0.0) - unverifiedLent;
+    final totalBorrowed =
+        ((row['total_borrowed'] as num?)?.toDouble() ?? 0.0) -
+        unverifiedBorrowed;
+    final splitLent =
+        ((row['split_lent'] as num?)?.toDouble() ?? 0.0) - unverifiedLent;
+    final splitBorrowed =
+        ((row['split_borrowed'] as num?)?.toDouble() ?? 0.0) -
+        unverifiedBorrowed;
 
     return {
       'total_transactions':
           ((row['total_transactions'] as int?) ?? 0) -
           hiddenSettlementCount +
-          settlementEventCount,
+          settlementEventCount +
+          groupPaymentCount,
       'total_lent': totalLent,
       'total_borrowed': totalBorrowed,
       'net_balance': totalLent - totalBorrowed,
@@ -967,9 +1248,11 @@ class TransactionRepository {
       ),
       'udhari_count': (row['udhari_count'] as int?) ?? 0,
       'shared_spend_count': (row['shared_spend_count'] as int?) ?? 0,
-      'split_count': (row['split_count'] as int?) ?? 0,
+      'split_count': ((row['split_count'] as int?) ?? 0) + groupPaymentCount,
       'split_lent': splitLent,
       'split_borrowed': splitBorrowed,
+      'unverified_split_net_balance': unverifiedLent - unverifiedBorrowed,
+      'unverified_split_count': unverifiedSplitCount,
     };
   }
 
@@ -982,11 +1265,7 @@ class TransactionRepository {
         category == null || category == AppConstants.categorySplit;
     final directConditions = <String>[
       't.contact_id = ?',
-      '''
-      (
-        t.source_type IS NULL OR t.source_type NOT IN (?, ?, ?, ?)
-      )
-      ''',
+      _visibleUserTransactionCondition,
     ];
     args.addAll([
       contactId,
@@ -1042,6 +1321,7 @@ class TransactionRepository {
     args.add(contactId);
     args.add(AppConstants.categorySplit);
     args.add(AppConstants.sourceTypeSplit);
+    args.add(contactId);
 
     final splitHistorySql = '''
       SELECT
@@ -1064,7 +1344,7 @@ class TransactionRepository {
         NULL AS quantity,
         NULL AS expected_date,
         NULL AS paid_amount,
-        1 AS is_settlement,
+        0 AS is_settlement,
         ? AS source_type,
         se.id AS source_id,
         NULL AS shared_total_amount,
@@ -1078,17 +1358,68 @@ class TransactionRepository {
       INNER JOIN split_participants sp ON se.id = sp.split_id
       LEFT JOIN contacts c ON sp.contact_id = c.id
       WHERE sp.contact_id = ?
-        AND NOT EXISTS (
+        AND (se.settlement_mode = 'review_required' OR NOT EXISTS (
           SELECT 1
           FROM transactions t
           WHERE t.contact_id = sp.contact_id
             AND t.transaction_category = ?
             AND t.source_type = ?
             AND t.source_id = se.id
+        ))
+        AND NOT EXISTS (
+          SELECT 1 FROM split_payment_events pe
+          JOIN split_obligations o ON o.id = pe.obligation_id
+          LEFT JOIN split_participants pf ON pf.id = o.from_participant_id
+          LEFT JOIN split_participants pt ON pt.id = o.to_participant_id
+          WHERE o.split_id = se.id AND pe.amount_paise > 0
+            AND pe.source_type IN ('group_detail', 'group_bulk_confirmed', 'legacy_review_manual')
+            AND NOT EXISTS (SELECT 1 FROM split_payment_events rev
+              WHERE rev.reverses_event_id = pe.id)
+            AND ((o.from_participant_id IS NULL AND pt.contact_id = sp.contact_id)
+              OR (o.to_participant_id IS NULL AND pf.contact_id = sp.contact_id))
         )
     ''';
 
-    return '$directSql UNION ALL $splitHistorySql';
+    final paymentSql = '''
+      SELECT
+        -(1000000000 + pe.id) AS id,
+        CASE WHEN o.to_participant_id IS NULL THEN 'lend' ELSE 'borrow' END AS type,
+        'split' AS transaction_category,
+        COALESCE(pt.contact_id, pf.contact_id) AS contact_id,
+        pe.amount_paise / 100.0 AS amount,
+        'Group payment: ' || se.title AS description,
+        pe.date AS date,
+        pe.date AS created_at,
+        pe.date AS updated_at,
+        NULL AS item_name,
+        NULL AS quantity,
+        NULL AS expected_date,
+        NULL AS paid_amount,
+        1 AS is_settlement,
+        'split' AS source_type,
+        se.id AS source_id,
+        NULL AS shared_total_amount,
+        NULL AS shared_user_share,
+        NULL AS shared_contact_share,
+        NULL AS shared_paid_by_user,
+        c.name AS contact_name,
+        c.phone AS contact_phone,
+        c.avatar AS contact_avatar
+      FROM split_payment_events pe
+      JOIN split_obligations o ON o.id = pe.obligation_id
+      JOIN split_expenses se ON se.id = o.split_id
+      LEFT JOIN split_participants pf ON pf.id = o.from_participant_id
+      LEFT JOIN split_participants pt ON pt.id = o.to_participant_id
+      LEFT JOIN contacts c ON c.id = COALESCE(pt.contact_id, pf.contact_id)
+      WHERE pe.amount_paise > 0
+        AND pe.source_type IN ('group_detail', 'group_bulk_confirmed', 'legacy_review_manual')
+        AND NOT EXISTS (SELECT 1 FROM split_payment_events rev
+          WHERE rev.reverses_event_id = pe.id)
+        AND (o.from_participant_id IS NULL OR o.to_participant_id IS NULL)
+        AND COALESCE(pt.contact_id, pf.contact_id) = ?
+    ''';
+
+    return '$directSql UNION ALL $splitHistorySql UNION ALL $paymentSql';
   }
 
   String _buildLedgerActivitySql({
@@ -1167,12 +1498,26 @@ class TransactionRepository {
 
     final splitConditions = <String>[
       '''
-      NOT EXISTS (
+      (se.settlement_mode = 'review_required' OR NOT EXISTS (
         SELECT 1
         FROM transactions t
         WHERE t.transaction_category = ?
           AND t.source_type = ?
           AND t.source_id = se.id
+          AND t.contact_id = sp.contact_id
+      ))
+      AND NOT EXISTS (
+        SELECT 1 FROM split_payment_events pe
+        JOIN split_obligations o ON o.id = pe.obligation_id
+        LEFT JOIN split_participants pf ON pf.id = o.from_participant_id
+        LEFT JOIN split_participants pt ON pt.id = o.to_participant_id
+        WHERE o.split_id = se.id AND pe.amount_paise > 0
+          AND pe.source_type IN ('group_detail', 'group_bulk_confirmed',
+            'legacy_review_manual')
+          AND NOT EXISTS (SELECT 1 FROM split_payment_events rev
+            WHERE rev.reverses_event_id = pe.id)
+          AND ((o.from_participant_id IS NULL AND pt.contact_id = sp.contact_id)
+            OR (o.to_participant_id IS NULL AND pf.contact_id = sp.contact_id))
       )
       ''',
     ];
@@ -1220,7 +1565,7 @@ class TransactionRepository {
         NULL AS quantity,
         NULL AS expected_date,
         NULL AS paid_amount,
-        1 AS is_settlement,
+        0 AS is_settlement,
         ? AS source_type,
         se.id AS source_id,
         NULL AS shared_total_amount,
@@ -1236,7 +1581,62 @@ class TransactionRepository {
       WHERE ${splitConditions.join(' AND ')}
     ''';
 
-    return '$directSql UNION ALL $splitHistorySql';
+    final paymentConditions = <String>[
+      "pe.amount_paise > 0",
+      "pe.source_type IN ('group_detail', 'group_bulk_confirmed', 'legacy_review_manual')",
+      'NOT EXISTS (SELECT 1 FROM split_payment_events rev '
+          'WHERE rev.reverses_event_id = pe.id)',
+      '(o.from_participant_id IS NULL OR o.to_participant_id IS NULL)',
+    ];
+    if (type != null) {
+      paymentConditions.add(
+        "(CASE WHEN o.to_participant_id IS NULL THEN 'lend' ELSE 'borrow' END) = ?",
+      );
+      args.add(type);
+    }
+    if (search != null && search.isNotEmpty) {
+      paymentConditions.add(
+        '(LOWER(se.title) LIKE LOWER(?) OR LOWER(c.name) LIKE LOWER(?))',
+      );
+      final term = '%$search%';
+      args.addAll([term, term]);
+    }
+    final paymentSql =
+        '''
+      SELECT
+        -(1000000000 + pe.id) AS id,
+        CASE WHEN o.to_participant_id IS NULL THEN 'lend' ELSE 'borrow' END AS type,
+        'split' AS transaction_category,
+        COALESCE(pt.contact_id, pf.contact_id) AS contact_id,
+        pe.amount_paise / 100.0 AS amount,
+        'Group payment: ' || se.title AS description,
+        pe.date AS date,
+        pe.date AS created_at,
+        pe.date AS updated_at,
+        NULL AS item_name,
+        NULL AS quantity,
+        NULL AS expected_date,
+        NULL AS paid_amount,
+        1 AS is_settlement,
+        'split' AS source_type,
+        se.id AS source_id,
+        NULL AS shared_total_amount,
+        NULL AS shared_user_share,
+        NULL AS shared_contact_share,
+        NULL AS shared_paid_by_user,
+        c.name AS contact_name,
+        c.phone AS contact_phone,
+        c.avatar AS contact_avatar
+      FROM split_payment_events pe
+      JOIN split_obligations o ON o.id = pe.obligation_id
+      JOIN split_expenses se ON se.id = o.split_id
+      LEFT JOIN split_participants pf ON pf.id = o.from_participant_id
+      LEFT JOIN split_participants pt ON pt.id = o.to_participant_id
+      LEFT JOIN contacts c ON c.id = COALESCE(pt.contact_id, pf.contact_id)
+      WHERE ${paymentConditions.join(' AND ')}
+    ''';
+
+    return '$directSql UNION ALL $splitHistorySql UNION ALL $paymentSql';
   }
 
   // Search transactions (uses description + contact name + item name indexes)
@@ -1359,6 +1759,7 @@ class TransactionRepository {
       COALESCE(SUM(CASE WHEN type = 'lend' AND transaction_category = 'udhari' THEN amount ELSE 0 END), 0) AS udhari_given,
       COALESCE(SUM(CASE WHEN type = 'borrow' AND transaction_category = 'udhari' THEN amount ELSE 0 END), 0) AS udhari_taken
     FROM transactions
+    WHERE $_verifiedBalanceCondition
   ''');
 
     // Second, calculate per-contact net balances and sum them up
@@ -1372,6 +1773,7 @@ class TransactionRepository {
         (SUM(CASE WHEN type = 'lend' THEN amount ELSE 0 END) - 
          SUM(CASE WHEN type = 'borrow' THEN amount ELSE 0 END)) AS net_balance
       FROM transactions
+      WHERE $_verifiedBalanceCondition
       GROUP BY contact_id
     )
   ''');
@@ -1464,16 +1866,29 @@ class TransactionRepository {
           COALESCE(SUM(CASE WHEN transaction_category = 'split' AND type = 'borrow' THEN amount ELSE 0 END), 0) AS split_borrowed,
           MAX(COALESCE(updated_at, created_at, date)) AS last_transaction_date
         FROM transactions
+        WHERE $_verifiedBalanceCondition
         GROUP BY contact_id
       ),
       split_history AS (
         SELECT
           sp.contact_id,
           COUNT(sp.id) AS split_history_count,
+          COUNT(CASE WHEN se.settlement_mode = 'review_required' THEN 1 END) AS unverified_split_count,
           MAX(COALESCE(se.updated_at, se.created_at, se.date)) AS last_split_date
         FROM split_participants sp
         INNER JOIN split_expenses se ON se.id = sp.split_id
         GROUP BY sp.contact_id
+      ),
+      unverified_balance AS (
+        SELECT
+          t.contact_id,
+          COALESCE(SUM(CASE WHEN t.type = 'lend' THEN t.amount ELSE -t.amount END), 0) AS unverified_split_net
+        FROM transactions t
+        INNER JOIN split_expenses se ON se.id = t.source_id
+        WHERE t.transaction_category = 'split'
+          AND t.source_type = 'split'
+          AND se.settlement_mode = 'review_required'
+        GROUP BY t.contact_id
       )
       SELECT
         c.id AS contact_id,
@@ -1496,6 +1911,8 @@ class TransactionRepository {
         COALESCE(ts.split_transaction_count, 0) + COALESCE(sh.split_history_count, 0) AS split_count,
         COALESCE(ts.split_lent, 0) AS split_lent,
         COALESCE(ts.split_borrowed, 0) AS split_borrowed,
+        COALESCE(uv.unverified_split_net, 0) AS unverified_split_net,
+        COALESCE(sh.unverified_split_count, 0) AS unverified_split_count,
         CASE
           WHEN ts.last_transaction_date IS NULL THEN sh.last_split_date
           WHEN sh.last_split_date IS NULL THEN ts.last_transaction_date
@@ -1505,6 +1922,7 @@ class TransactionRepository {
       FROM contacts c
       LEFT JOIN transaction_summary ts ON ts.contact_id = c.id
       LEFT JOIN split_history sh ON sh.contact_id = c.id
+      LEFT JOIN unverified_balance uv ON uv.contact_id = c.id
     ''');
 
     final whereConditions = <String>[];
@@ -1526,8 +1944,11 @@ class TransactionRepository {
     if (balanceFilter == 'settled') {
       whereConditions.add(activityCondition);
       whereConditions.add('ABS($netExpression) <= 0.01');
+      whereConditions.add('COALESCE(sh.unverified_split_count, 0) = 0');
     } else if (balanceFilter == 'pending') {
-      whereConditions.add('ABS($netExpression) > 0.01');
+      whereConditions.add(
+        '(ABS($netExpression) > 0.01 OR COALESCE(sh.unverified_split_count, 0) > 0)',
+      );
     } else {
       whereConditions.add(activityCondition);
     }
@@ -1569,12 +1990,14 @@ class TransactionRepository {
           COALESCE(SUM(CASE WHEN type = 'lend' THEN amount ELSE 0 END), 0) AS total_lent,
           COALESCE(SUM(CASE WHEN type = 'borrow' THEN amount ELSE 0 END), 0) AS total_borrowed
         FROM transactions
+        WHERE $_verifiedBalanceCondition
         GROUP BY contact_id
       ),
       split_history AS (
         SELECT
           sp.contact_id,
-          COUNT(sp.id) AS split_history_count
+          COUNT(sp.id) AS split_history_count,
+          COUNT(CASE WHEN se.settlement_mode = 'review_required' THEN 1 END) AS unverified_split_count
         FROM split_participants sp
         INNER JOIN split_expenses se ON se.id = sp.split_id
         GROUP BY sp.contact_id
@@ -1606,8 +2029,11 @@ class TransactionRepository {
     if (balanceFilter == 'settled') {
       whereConditions.add(activityCondition);
       whereConditions.add('ABS($netExpression) <= 0.01');
+      whereConditions.add('COALESCE(sh.unverified_split_count, 0) = 0');
     } else if (balanceFilter == 'pending') {
-      whereConditions.add('ABS($netExpression) > 0.01');
+      whereConditions.add(
+        '(ABS($netExpression) > 0.01 OR COALESCE(sh.unverified_split_count, 0) > 0)',
+      );
     } else {
       whereConditions.add(activityCondition);
     }
@@ -1766,16 +2192,29 @@ class TransactionRepository {
   // Mark transaction as paid/settled
   Future<int> markTransactionAsPaid(int transactionId) async {
     log('TransactionRepository: Marking transaction $transactionId as paid');
-    return _dbHelper.update(
-      'transactions',
-      {
-        'status': 'paid',
-        'paid_amount': 0, // Will be set from amount in UI
-        'updated_at': DateTime.now().toIso8601String(),
-      },
-      where: 'id = ?',
-      whereArgs: [transactionId],
-    );
+    return _dbHelper.transaction((txn) async {
+      final rows = await txn.query(
+        'transactions',
+        columns: ['source_type'],
+        where: 'id = ?',
+        whereArgs: [transactionId],
+        limit: 1,
+      );
+      if (rows.isEmpty) return 0;
+      if (_isLedgerManagedSource(rows.single['source_type'] as String?)) {
+        throw StateError('Ledger payments must be recorded at their source.');
+      }
+      return txn.update(
+        'transactions',
+        {
+          'status': 'paid',
+          'paid_amount': 0, // Will be set from amount in UI
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        where: 'id = ?',
+        whereArgs: [transactionId],
+      );
+    });
   }
 
   // Update partial payment
@@ -1787,6 +2226,9 @@ class TransactionRepository {
     // Get current transaction to calculate status
     final transaction = await getTransactionById(transactionId);
     if (transaction == null) return 0;
+    if (_isLedgerManagedSource(transaction.sourceType)) {
+      throw StateError('Ledger payments must be recorded at their source.');
+    }
 
     final totalPaid = (transaction.paidAmount ?? 0) + paidAmount;
     final status = totalPaid >= transaction.amount ? 'paid' : 'partial';
@@ -1816,6 +2258,10 @@ class TransactionRepository {
         COALESCE(SUM(CASE WHEN transaction_category = ? AND type = ? THEN amount ELSE 0 END), 0) AS split_net
       FROM transactions
       WHERE contact_id = ?
+        AND (transaction_category != ? OR source_type != ? OR
+          NOT EXISTS (SELECT 1 FROM split_expenses se
+            WHERE se.id = transactions.source_id
+              AND se.settlement_mode = ?))
       ''',
       [
         AppConstants.categorySplit,
@@ -1827,6 +2273,9 @@ class TransactionRepository {
         AppConstants.categorySplit,
         AppConstants.typeBorrow,
         contactId,
+        AppConstants.categorySplit,
+        AppConstants.sourceTypeSplit,
+        SplitExpenseModel.reviewRequiredSettlement,
       ],
     );
 
@@ -1903,23 +2352,23 @@ class TransactionRepository {
     int? transactionId,
     int? splitId,
     int? splitParticipantId,
+    int? splitObligationId,
   }) async {
     if (amount <= SplitSettlementCalculator.tolerance) return;
 
-    await txn.insert(
-      'contact_settlement_effects',
-      ContactSettlementEffectModel(
-        settlementId: settlementId,
-        effectType: effectType,
-        amount: amount,
-        direction: balanceSign > 0
-            ? AppConstants.typeLend
-            : AppConstants.typeBorrow,
-        transactionId: transactionId,
-        splitId: splitId,
-        splitParticipantId: splitParticipantId,
-      ).toMap(),
-    );
+    final effect = ContactSettlementEffectModel(
+      settlementId: settlementId,
+      effectType: effectType,
+      amount: amount,
+      direction: balanceSign > 0
+          ? AppConstants.typeLend
+          : AppConstants.typeBorrow,
+      transactionId: transactionId,
+      splitId: splitId,
+      splitParticipantId: splitParticipantId,
+    ).toMap();
+    effect['split_obligation_id'] = splitObligationId;
+    await txn.insert('contact_settlement_effects', effect);
   }
 
   Future<ContactSettlementResult> _settleContactBalanceFullyInTransaction(
@@ -1937,10 +2386,25 @@ class TransactionRepository {
     final splitSign = _amountSign(splitNet);
     final hasOffset =
         directSign != 0 && splitSign != 0 && directSign != splitSign;
-    final offsetAmount = hasOffset
+    final directSplitOffset = hasOffset
         ? math.min(directNet.abs(), splitNet.abs())
         : 0.0;
-    final directCashAmount = directNet.abs() - offsetAmount;
+    final preview = await _getContactSettlementPreviewInTransaction(
+      txn,
+      contactId,
+    );
+    final positiveSplit = preview.components
+        .where((c) => c.balanceSign > 0)
+        .fold<int>(0, (sum, c) => sum + c.remainingPaise);
+    final negativeSplit = preview.components
+        .where((c) => c.balanceSign < 0)
+        .fold<int>(0, (sum, c) => sum + c.remainingPaise);
+    if (positiveSplit - negativeSplit != (splitNet * 100).round()) {
+      throw StateError('Group obligations do not match the contact balance.');
+    }
+    final internalSplitOffset = math.min(positiveSplit, negativeSplit) / 100;
+    final offsetAmount = directSplitOffset + internalSplitOffset;
+    final directCashAmount = directNet.abs() - directSplitOffset;
     final net = directNet + splitNet;
     final settlementId = await _insertContactSettlementInTransaction(
       txn,
@@ -1948,7 +2412,7 @@ class TransactionRepository {
       netAmount: net.abs(),
       netSign: _amountSign(net),
       directCleared: directNet.abs(),
-      splitCleared: splitNet.abs(),
+      splitCleared: (positiveSplit + negativeSplit) / 100,
       offsetAmount: offsetAmount,
       isPartial: false,
       settlementMethod: settlementMethod,
@@ -1977,11 +2441,11 @@ class TransactionRepository {
       );
     }
 
-    if (offsetAmount > SplitSettlementCalculator.tolerance) {
+    if (directSplitOffset > SplitSettlementCalculator.tolerance) {
       final transactionId = await _insertDirectSettlementInTransaction(
         txn,
         contactId: contactId,
-        amount: offsetAmount,
+        amount: directSplitOffset,
         balanceSign: directSign,
         description: offsetDescription,
         sourceType: AppConstants.sourceTypeContactSettlementOffset,
@@ -1992,33 +2456,70 @@ class TransactionRepository {
         txn,
         settlementId: settlementId,
         effectType: ContactSettlementEffectType.directOffset,
-        amount: offsetAmount,
+        amount: directSplitOffset,
         balanceSign: directSign,
         transactionId: transactionId,
       );
     }
 
-    final splitSettled = await _settleContactSplitsInTransaction(
+    final splitSettled = await _settleAllContactObligationsInTransaction(
       txn,
-      settlementId: settlementId,
-      contactId: contactId,
-      balanceSign: splitSign,
-      amount: splitNet.abs(),
+      settlementId,
+      preview,
+      date,
     );
     await _updateContactSettlementAmountsInTransaction(
       txn,
       settlementId: settlementId,
-      directCleared: directCashAmount + offsetAmount,
+      directCleared: directCashAmount + directSplitOffset,
       splitCleared: splitSettled,
     );
 
     return ContactSettlementResult(
       settlementId: settlementId,
-      directSettled: directCashAmount + offsetAmount,
+      directSettled: directCashAmount + directSplitOffset,
       splitSettled: splitSettled,
       cashAmount: (directNet + splitNet).abs(),
       offsetAmount: offsetAmount,
     );
+  }
+
+  Future<double> _settleAllContactObligationsInTransaction(
+    sqflite.Transaction txn,
+    int settlementId,
+    ContactSettlementPreview preview,
+    DateTime date,
+  ) async {
+    final splitIds = <int>{};
+    var settledPaise = 0;
+    for (final component in preview.components) {
+      await SplitSettlementStore.recordPayment(
+        txn,
+        obligationId: component.obligationId,
+        amountPaise: component.remainingPaise,
+        sourceType: 'contact_settlement',
+        sourceId: settlementId,
+        date: date,
+      );
+      await _insertContactSettlementEffectInTransaction(
+        txn,
+        settlementId: settlementId,
+        effectType: ContactSettlementEffectType.splitParticipant,
+        amount: component.remainingPaise / 100,
+        balanceSign: component.balanceSign,
+        splitId: component.splitId,
+        splitObligationId: component.obligationId,
+      );
+      splitIds.add(component.splitId);
+      settledPaise += component.remainingPaise;
+    }
+    for (final splitId in splitIds) {
+      await SplitTransactionSyncHelper.syncSplitTransactionsInTransaction(
+        txn,
+        splitId,
+      );
+    }
+    return settledPaise / 100;
   }
 
   Future<ContactSettlementResult> _settleContactBalancePartiallyInTransaction(
@@ -2031,17 +2532,53 @@ class TransactionRepository {
     required String settlementMethod,
     required String? paymentReference,
     required DateTime date,
+    int? directAllocationPaise,
+    Map<int, int>? obligationAllocationsPaise,
   }) async {
     final netSign = _amountSign(directNet + splitNet);
     var remaining = amount;
     var directSettled = 0.0;
     var splitSettled = 0.0;
-    final directPlan = _amountSign(directNet) == netSign
+    var directPlan = _amountSign(directNet) == netSign
         ? math.min(directNet.abs(), remaining)
         : 0.0;
-    final splitPlan =
+    var splitPlan =
         math.max(0.0, remaining - directPlan) *
         (_amountSign(splitNet) == netSign ? 1 : 0);
+    if (obligationAllocationsPaise != null || directAllocationPaise != null) {
+      final preview = await _getContactSettlementPreviewInTransaction(
+        txn,
+        contactId,
+      );
+      final requested = (amount * 100).round();
+      final directPaise = directAllocationPaise ?? 0;
+      final allocations = obligationAllocationsPaise ?? const <int, int>{};
+      if (directPaise < 0 ||
+          directPaise >
+              (_amountSign(directNet) == netSign
+                  ? (directNet.abs() * 100).round()
+                  : 0)) {
+        throw ArgumentError('Invalid direct settlement allocation.');
+      }
+      final available = {
+        for (final c in preview.components.where(
+          (item) => item.balanceSign == netSign,
+        ))
+          c.obligationId: c.remainingPaise,
+      };
+      var splitPaise = 0;
+      for (final entry in allocations.entries) {
+        if (entry.value < 0 || entry.value > (available[entry.key] ?? -1)) {
+          throw ArgumentError('Invalid group settlement allocation.');
+        }
+        splitPaise += entry.value;
+      }
+      if (directPaise + splitPaise != requested) {
+        throw ArgumentError('Settlement allocation must equal the payment.');
+      }
+      directPlan = directPaise / 100;
+      splitPlan = splitPaise / 100;
+    }
     final settlementId = await _insertContactSettlementInTransaction(
       txn,
       contactId: contactId,
@@ -2057,7 +2594,7 @@ class TransactionRepository {
     );
 
     if (_amountSign(directNet) == netSign) {
-      directSettled = math.min(directNet.abs(), remaining);
+      directSettled = directPlan;
       if (directSettled > SplitSettlementCalculator.tolerance) {
         final transactionId = await _insertDirectSettlementInTransaction(
           txn,
@@ -2082,14 +2619,20 @@ class TransactionRepository {
     }
 
     if (remaining > SplitSettlementCalculator.tolerance &&
-        _amountSign(splitNet) == netSign) {
+        (_amountSign(splitNet) == netSign ||
+            obligationAllocationsPaise != null)) {
       splitSettled = await _settleContactSplitsInTransaction(
         txn,
         settlementId: settlementId,
         contactId: contactId,
         balanceSign: netSign,
-        amount: remaining,
+        amount: splitPlan,
+        obligationAllocationsPaise: obligationAllocationsPaise,
+        date: date,
       );
+    }
+    if ((splitSettled - splitPlan).abs() >= 0.005) {
+      throw StateError('Group allocation changed before saving.');
     }
     await _updateContactSettlementAmountsInTransaction(
       txn,
@@ -2142,9 +2685,59 @@ class TransactionRepository {
     required int contactId,
     required int balanceSign,
     required double amount,
+    Map<int, int>? obligationAllocationsPaise,
+    required DateTime date,
   }) async {
     if (amount <= SplitSettlementCalculator.tolerance || balanceSign == 0) {
       return 0;
+    }
+    if (obligationAllocationsPaise != null) {
+      final preview = await _getContactSettlementPreviewInTransaction(
+        txn,
+        contactId,
+      );
+      var settledPaise = 0;
+      final affectedSplitIds = <int>{};
+      for (final component in preview.components) {
+        final requested =
+            obligationAllocationsPaise[component.obligationId] ?? 0;
+        if (requested <= 0) continue;
+        if (component.balanceSign != balanceSign ||
+            requested > component.remainingPaise) {
+          throw StateError('Group allocation changed before saving.');
+        }
+        await SplitSettlementStore.recordPayment(
+          txn,
+          obligationId: component.obligationId,
+          amountPaise: requested,
+          sourceType: 'contact_settlement',
+          sourceId: settlementId,
+          date: date,
+          expectedRemainingPaise: component.remainingPaise,
+        );
+        await _insertContactSettlementEffectInTransaction(
+          txn,
+          settlementId: settlementId,
+          effectType: ContactSettlementEffectType.splitParticipant,
+          amount: requested / 100,
+          balanceSign: balanceSign,
+          splitId: component.splitId,
+          splitParticipantId: component.participantId,
+          splitObligationId: component.obligationId,
+        );
+        settledPaise += requested;
+        affectedSplitIds.add(component.splitId);
+      }
+      if (settledPaise != (amount * 100).round()) {
+        throw StateError('Group allocation changed before saving.');
+      }
+      for (final splitId in affectedSplitIds) {
+        await SplitTransactionSyncHelper.syncSplitTransactionsInTransaction(
+          txn,
+          splitId,
+        );
+      }
+      return settledPaise / 100;
     }
 
     final targetType = balanceSign > 0
@@ -2184,6 +2777,64 @@ class TransactionRepository {
             splitId,
           );
       if (split == null) continue;
+      if (split.settlementMode == SplitExpenseModel.reviewRequiredSettlement) {
+        continue;
+      }
+      if (split.settlementMode == SplitExpenseModel.edgeLedgerSettlement) {
+        final obligations = await SplitSettlementStore.getObligations(
+          txn,
+          splitId,
+        );
+        final participantById = {
+          for (final participant
+              in split.participants ?? <SplitParticipantModel>[])
+            participant.id: participant,
+        };
+        for (final obligation in obligations) {
+          if (remaining < 0.01) break;
+          if (!obligation.affectsUser || obligation.remainingPaise <= 0) {
+            continue;
+          }
+          final participantId =
+              obligation.fromParticipantId ?? obligation.toParticipantId;
+          final participant = participantById[participantId];
+          if (participant?.contactId != contactId) continue;
+          final obligationType = obligation.userReceives
+              ? AppConstants.typeLend
+              : AppConstants.typeBorrow;
+          if (obligationType != targetType) continue;
+          final requested = obligationAllocationsPaise == null
+              ? obligation.remainingPaise
+              : (obligationAllocationsPaise[obligation.id] ?? 0);
+          final paiseToApply = math.min(
+            requested,
+            math.min(obligation.remainingPaise, (remaining * 100).round()),
+          );
+          if (paiseToApply <= 0) continue;
+          await SplitSettlementStore.recordPayment(
+            txn,
+            obligationId: obligation.id!,
+            amountPaise: paiseToApply,
+            sourceType: 'contact_settlement',
+            sourceId: settlementId,
+            date: date,
+          );
+          await _insertContactSettlementEffectInTransaction(
+            txn,
+            settlementId: settlementId,
+            effectType: ContactSettlementEffectType.splitParticipant,
+            amount: paiseToApply / 100,
+            balanceSign: balanceSign,
+            splitId: splitId,
+            splitParticipantId: participant!.id,
+            splitObligationId: obligation.id,
+          );
+          remaining -= paiseToApply / 100;
+          settled += paiseToApply / 100;
+          affectedSplitIds.add(splitId);
+        }
+        continue;
+      }
       final participants =
           split.participants ?? const <SplitParticipantModel>[];
       final routeEntries = SplitSettlementCalculator.calculateRouteEntries(

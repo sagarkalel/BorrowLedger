@@ -1742,6 +1742,8 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
                   avatar: contactSummary.contact.avatar,
                   transactionCount: contactSummary.transactionCount,
                   netBalance: contactSummary.netBalance,
+                  unverifiedSplitNet: contactSummary.unverifiedSplitNet,
+                  unverifiedSplitCount: contactSummary.unverifiedSplitCount,
                   cashCount: contactSummary.cashCount,
                   udhariCount: contactSummary.udhariCount,
                   onBehalfCount: contactSummary.onBehalfCount,

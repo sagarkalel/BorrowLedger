@@ -51,32 +51,35 @@ class ContactRepository {
   }
 
   Future<int> deleteContact(int id) async {
-    final referenced = await _dbHelper.rawQuery(
-      '''
+    return _dbHelper.transaction((txn) async {
+      final referenced = await txn.rawQuery(
+        '''
       SELECT 1 FROM split_bill_shares s
       JOIN split_bills b ON b.id = s.bill_id
       JOIN split_expenses e ON e.id = b.split_id
-      WHERE s.contact_id = ? AND e.allocation_mode = 'per_bill'
+      WHERE s.contact_id = ?
       UNION
       SELECT 1 FROM split_bills b
       JOIN split_expenses e ON e.id = b.split_id
       WHERE b.paid_by_contact_id = ?
-        AND (e.allocation_mode = 'per_bill' OR e.status != 'settled')
       UNION
       SELECT 1 FROM split_participants p
       JOIN split_expenses e ON e.id = p.split_id
       WHERE p.contact_id = ?
-        AND (e.allocation_mode = 'per_bill' OR e.status != 'settled')
+      UNION
+      SELECT 1 FROM contact_settlements cs
+      WHERE cs.contact_id = ?
       LIMIT 1
     ''',
-      [id, id, id],
-    );
-    if (referenced.isNotEmpty) {
-      throw StateError(
-        'This contact is in a group expense. Update or delete that expense before deleting the contact.',
+        [id, id, id, id],
       );
-    }
-    return _dbHelper.delete('contacts', where: 'id = ?', whereArgs: [id]);
+      if (referenced.isNotEmpty) {
+        throw StateError(
+          'This contact has recorded group or settlement history and cannot be deleted.',
+        );
+      }
+      return txn.delete('contacts', where: 'id = ?', whereArgs: [id]);
+    });
   }
 
   /* =======================
@@ -166,11 +169,27 @@ class ContactRepository {
       SELECT
         c.*,
         COUNT(t.id) AS transaction_count,
-        COALESCE(SUM(CASE WHEN t.type = 'lend' THEN t.amount ELSE 0 END), 0) AS total_lent,
-        COALESCE(SUM(CASE WHEN t.type = 'borrow' THEN t.amount ELSE 0 END), 0) AS total_borrowed,
+        COALESCE(SUM(CASE WHEN t.type = 'lend' AND
+          COALESCE(se.settlement_mode, '') != 'review_required'
+          THEN t.amount ELSE 0 END), 0) AS total_lent,
+        COALESCE(SUM(CASE WHEN t.type = 'borrow' AND
+          COALESCE(se.settlement_mode, '') != 'review_required'
+          THEN t.amount ELSE 0 END), 0) AS total_borrowed,
+        COALESCE(SUM(CASE WHEN se.settlement_mode = 'review_required' AND
+          t.type = 'lend' THEN t.amount
+          WHEN se.settlement_mode = 'review_required' AND
+          t.type = 'borrow' THEN -t.amount ELSE 0 END), 0)
+          AS unverified_split_net,
+        (SELECT COUNT(*) FROM split_participants sp
+          JOIN split_expenses review_split ON review_split.id = sp.split_id
+          WHERE sp.contact_id = c.id
+            AND review_split.settlement_mode = 'review_required')
+          AS unverified_split_count,
         MAX(COALESCE(t.updated_at, t.created_at, t.date)) AS last_transaction_date
       FROM contacts c
       LEFT JOIN transactions t ON c.id = t.contact_id
+      LEFT JOIN split_expenses se ON se.id = t.source_id AND
+        t.source_type = 'split' AND t.transaction_category = 'split'
       WHERE LOWER(c.name) LIKE LOWER(?) OR c.phone LIKE ?
       GROUP BY c.id
       ${onlyWithTransactions ? 'HAVING transaction_count > 0' : ''}
@@ -230,11 +249,27 @@ class ContactRepository {
     SELECT
       c.*,
       COUNT(t.id) AS transaction_count,
-      COALESCE(SUM(CASE WHEN t.type = 'lend' THEN t.amount ELSE 0 END), 0) AS total_lent,
-      COALESCE(SUM(CASE WHEN t.type = 'borrow' THEN t.amount ELSE 0 END), 0) AS total_borrowed,
+      COALESCE(SUM(CASE WHEN t.type = 'lend' AND
+        COALESCE(se.settlement_mode, '') != 'review_required'
+        THEN t.amount ELSE 0 END), 0) AS total_lent,
+      COALESCE(SUM(CASE WHEN t.type = 'borrow' AND
+        COALESCE(se.settlement_mode, '') != 'review_required'
+        THEN t.amount ELSE 0 END), 0) AS total_borrowed,
+      COALESCE(SUM(CASE WHEN se.settlement_mode = 'review_required' AND
+        t.type = 'lend' THEN t.amount
+        WHEN se.settlement_mode = 'review_required' AND
+        t.type = 'borrow' THEN -t.amount ELSE 0 END), 0)
+        AS unverified_split_net,
+      (SELECT COUNT(*) FROM split_participants sp
+        JOIN split_expenses review_split ON review_split.id = sp.split_id
+        WHERE sp.contact_id = c.id
+          AND review_split.settlement_mode = 'review_required')
+        AS unverified_split_count,
       MAX(COALESCE(t.updated_at, t.created_at, t.date)) AS last_transaction_date
     FROM contacts c
     LEFT JOIN transactions t ON c.id = t.contact_id
+    LEFT JOIN split_expenses se ON se.id = t.source_id AND
+      t.source_type = 'split' AND t.transaction_category = 'split'
   ''';
 
   String _buildContactSummaryQuery({
@@ -276,6 +311,10 @@ class ContactRepository {
       totalLent: totalLent,
       totalBorrowed: totalBorrowed,
       netBalance: totalLent - totalBorrowed,
+      unverifiedSplitNet:
+          (row['unverified_split_net'] as num?)?.toDouble() ?? 0,
+      unverifiedSplitCount:
+          (row['unverified_split_count'] as num?)?.toInt() ?? 0,
       lastTransactionDate: row['last_transaction_date'] != null
           ? DateTime.parse(row['last_transaction_date'] as String)
           : null,

@@ -12,6 +12,8 @@ class ContactSummaryCard extends StatelessWidget {
   final String? avatar;
   final int transactionCount;
   final double netBalance;
+  final double unverifiedSplitNet;
+  final int unverifiedSplitCount;
   final int cashCount;
   final int udhariCount;
   final int sharedSpendCount;
@@ -29,6 +31,8 @@ class ContactSummaryCard extends StatelessWidget {
     this.avatar,
     required this.transactionCount,
     required this.netBalance,
+    this.unverifiedSplitNet = 0,
+    this.unverifiedSplitCount = 0,
     this.cashCount = 0,
     this.udhariCount = 0,
     this.sharedSpendCount = 0,
@@ -49,8 +53,11 @@ class ContactSummaryCard extends StatelessWidget {
     // netBalance > 0 means you'll GET money (they owe you) - Green
     // netBalance < 0 means you'll GIVE money (you owe them) - Orange
     final isSettled = netBalance.abs() < 0.01;
+    final hasUnverified = unverifiedSplitCount > 0;
     final isPositive = netBalance > 0;
-    final directionColor = isSettled
+    final directionColor = isSettled && hasUnverified
+        ? AppTheme.warningColor
+        : isSettled
         ? colorScheme.onSurfaceVariant
         : isPositive
         ? AppTheme.moneyInColor
@@ -69,7 +76,9 @@ class ContactSummaryCard extends StatelessWidget {
               AppListAvatar(
                 label: contactName,
                 avatar: avatar,
-                indicatorIcon: isSettled
+                indicatorIcon: isSettled && hasUnverified
+                    ? Icons.warning_amber_rounded
+                    : isSettled
                     ? Icons.done_all_rounded
                     : isPositive
                     ? Icons.call_received
@@ -101,6 +110,22 @@ class ContactSummaryCard extends StatelessWidget {
                     if (splitCount > 0 && splitNet.abs() >= 0.01) ...[
                       const SizedBox(height: 4),
                       _buildSplitDueHint(context, tr),
+                    ],
+                    if (hasUnverified) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        unverifiedSplitNet.abs() >= 0.01
+                            ? 'Needs review • Unverified group balance '
+                                  '${CurrencyFormatter.format(unverifiedSplitNet.abs())}'
+                            : 'Needs review • Group participation',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: colorScheme.error,
+                        ),
+                      ),
                     ],
                   ],
                 ),
@@ -268,10 +293,7 @@ class ContactSummaryCard extends StatelessWidget {
     );
   }
 
-  Widget _buildCategoryBadge(
-    BuildContext context,
-    _CategoryCount category,
-  ) {
+  Widget _buildCategoryBadge(BuildContext context, _CategoryCount category) {
     return _buildBadge(context, category.text);
   }
 
@@ -331,12 +353,16 @@ class ContactSummaryCard extends StatelessWidget {
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 90),
               child: AppPillBadge(
-                label: isSettled
+                label: isSettled && unverifiedSplitCount > 0
+                    ? 'Needs review'
+                    : isSettled
                     ? tr.settled
                     : isPositive
                     ? tr.toReceive
                     : tr.toPay,
-                icon: isSettled
+                icon: isSettled && unverifiedSplitCount > 0
+                    ? Icons.warning_amber_rounded
+                    : isSettled
                     ? Icons.done_all_rounded
                     : isPositive
                     ? Icons.call_received

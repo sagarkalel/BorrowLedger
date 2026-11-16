@@ -7,6 +7,7 @@ import 'package:borrow_ledger/core/services/share_message_builder.dart';
 import 'package:borrow_ledger/core/utils/split_settlement_calculator.dart';
 import 'package:borrow_ledger/core/utils/currency_formatter.dart';
 import 'package:borrow_ledger/core/utils/split_bill_allocation.dart';
+import 'package:borrow_ledger/core/utils/split_obligation_calculator.dart';
 import 'package:borrow_ledger/data/models/split_model.dart';
 import 'package:borrow_ledger/l10n/app_localizations.dart';
 import 'package:borrow_ledger/presentation/widgets/app_dialog_components.dart';
@@ -101,6 +102,10 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     }
 
     final split = _split!;
+    if (split.settlementMode == SplitExpenseModel.edgeLedgerSettlement ||
+        split.settlementMode == SplitExpenseModel.reviewRequiredSettlement) {
+      return _buildDirectedSettlementScreen(split, isDark, tr);
+    }
     final isSettled = split.status == AppConstants.statusSettled;
     final statusColor = AppTheme.getStatusColor(split.status);
     final participants = split.participants ?? [];
@@ -335,6 +340,674 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     );
   }
 
+  Widget _buildDirectedSettlementScreen(
+    SplitExpenseModel split,
+    bool isDark,
+    AppLocalizations tr,
+  ) {
+    final review =
+        split.settlementMode == SplitExpenseModel.reviewRequiredSettlement;
+    final participants = split.participants ?? <SplitParticipantModel>[];
+    final obligations = split.obligations ?? <SplitObligationModel>[];
+    final names = {
+      for (final p in participants) p.id: p.contactName ?? tr.unknown,
+    };
+    String name(int? id) => id == null ? tr.you : (names[id] ?? tr.unknown);
+    final expected = SplitObligationCalculator.totalExpected(obligations);
+    final paid = SplitObligationCalculator.totalPaid(obligations);
+    final collections = <int?, List<int>>{};
+    for (final obligation in obligations) {
+      final amounts = collections.putIfAbsent(
+        obligation.toParticipantId,
+        () => [0, 0],
+      );
+      amounts[0] += obligation.paidPaise;
+      amounts[1] += obligation.amountPaise;
+    }
+    final colorScheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(tr.splitDetails),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.share_rounded),
+            tooltip: tr.share,
+            onPressed: _shareSplitInvoice,
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: _loadSplit,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 72),
+          children: [
+            _buildHeaderCard(
+              split,
+              AppTheme.getStatusColor(split.status),
+              split.status == AppConstants.statusSettled,
+              isDark,
+            ),
+            const SizedBox(height: 8),
+            if (!review) _buildFinancialSummaryCard(split, participants),
+            if (_billsForDisplay(split, participants).isNotEmpty) ...[
+              const SizedBox(height: 8),
+              _buildBillsCard(split, participants, isDark),
+            ],
+            const SizedBox(height: 12),
+            if (review)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Needs review. Confirm who paid whom before settling this expense.',
+                        style: TextStyle(color: colorScheme.error),
+                      ),
+                      const SizedBox(height: 8),
+                      ...participants.map(
+                        (participant) => Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Text(
+                            '${participant.contactName ?? tr.unknown}: '
+                            'share ${_money(participant.shareAmount)}, '
+                            'bill paid ${_money(participant.expensePaid)}, '
+                            'recorded settled ${_money(participant.paid)}',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      FilledButton(
+                        onPressed: () => _showSettlementReview(split),
+                        child: const Text('Review recorded payments'),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else ...[
+              Text(
+                'Settlement progress  ${_money(paid / 100)} / ${_money(expected / 100)}',
+                style: AppTextStyles.body2.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 5),
+              LinearProgressIndicator(
+                value: expected == 0 ? 1 : paid / expected,
+              ),
+              if (collections.isNotEmpty) ...[
+                const SizedBox(height: 9),
+                Text(
+                  'Collected by',
+                  style: AppTextStyles.caption.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                ...collections.entries.map(
+                  (entry) => Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Text(
+                      '${name(entry.key)}: ${_money(entry.value[0] / 100)} / '
+                      '${_money(entry.value[1] / 100)}',
+                      style: AppTextStyles.caption,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              Text(
+                'Who pays whom',
+                style: AppTextStyles.body2.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 5),
+              ...obligations.map((obligation) {
+                final remaining = obligation.remainingPaise;
+                final from = name(obligation.fromParticipantId);
+                final to = name(obligation.toParticipantId);
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 5),
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '$from → $to',
+                                maxLines: 2,
+                                style: AppTextStyles.body2.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                remaining == 0
+                                    ? tr.settledBadge
+                                    : obligation.paidPaise == 0
+                                    ? tr.pendingSettlements
+                                    : '${_money(obligation.paidPaise / 100)} paid • ${_money(remaining / 100)} left',
+                                style: AppTextStyles.caption.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                              if (obligation.paidPaise > 0)
+                                TextButton(
+                                  onPressed: () =>
+                                      _showObligationHistory(obligation),
+                                  child: const Text('Payment history'),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (remaining > 0)
+                          TextButton(
+                            onPressed: () => _showObligationPaymentDialog(
+                              obligation,
+                              from,
+                              to,
+                            ),
+                            child: Text(_money(remaining / 100)),
+                          )
+                        else
+                          Icon(Icons.check_circle, color: AppTheme.success),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+              ...participants
+                  .where(
+                    (participant) => !obligations.any(
+                      (obligation) =>
+                          obligation.fromParticipantId == participant.id,
+                    ),
+                  )
+                  .map(
+                    (participant) => Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 4,
+                        horizontal: 8,
+                      ),
+                      child: Text(
+                        '${participant.contactName ?? tr.unknown} • No payment needed',
+                        style: AppTextStyles.caption.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+              if (obligations.every(
+                (obligation) => obligation.fromParticipantId != null,
+              ))
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 4,
+                    horizontal: 8,
+                  ),
+                  child: Text(
+                    '${tr.you} • No payment needed',
+                    style: AppTextStyles.caption.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              if (obligations.any(
+                (obligation) => obligation.remainingPaise > 0,
+              )) ...[
+                const SizedBox(height: 10),
+                FilledButton(
+                  onPressed: () =>
+                      _showDirectedBulkConfirmation(obligations, name),
+                  child: Text(tr.reviewAndSettleSplit),
+                ),
+              ],
+            ],
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _showDeleteConfirmation,
+              icon: const Icon(Icons.delete_outline_rounded),
+              label: Text(tr.deleteSplitExpense),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showObligationPaymentDialog(
+    SplitObligationModel obligation,
+    String from,
+    String to,
+  ) {
+    final controller = TextEditingController(
+      text: (obligation.remainingPaise / 100).toStringAsFixed(2),
+    );
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('$from → $to'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Remaining: ${_money(obligation.remainingPaise / 100)}'),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Amount paid',
+                prefixText: '₹ ',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(AppLocalizations.of(context)!.cancel),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final raw = controller.text.trim();
+              final match = RegExp(r'^\d+(?:\.\d{1,2})?$').firstMatch(raw);
+              if (match == null) {
+                showFailureSnackbar(
+                  context,
+                  'Enter a valid amount in rupees and paise.',
+                );
+                return;
+              }
+              final pieces = raw.split('.');
+              final paise =
+                  int.parse(pieces[0]) * 100 +
+                  (pieces.length == 1
+                      ? 0
+                      : int.parse(pieces[1].padRight(2, '0')));
+              if (paise <= 0 || paise > obligation.remainingPaise) {
+                showFailureSnackbar(
+                  context,
+                  'Amount must be within the remaining payment.',
+                );
+                return;
+              }
+              try {
+                await context.read<SplitRepository>().recordObligationPayment(
+                  obligation.id!,
+                  paise,
+                  expectedRemainingPaise: obligation.remainingPaise,
+                );
+                if (dialogContext.mounted) Navigator.pop(dialogContext);
+                if (mounted) await _loadSplit();
+              } catch (e) {
+                if (mounted) showFailureSnackbar(context, '$e');
+              }
+            },
+            child: const Text('Record payment'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showObligationHistory(SplitObligationModel obligation) async {
+    final repository = context.read<SplitRepository>();
+    final events = await repository.getObligationPaymentEvents(obligation.id!);
+    if (!mounted) return;
+    final reversedIds = events
+        .map((event) => event.reversesEventId)
+        .whereType<int>()
+        .toSet();
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Payment history'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: events
+                .map(
+                  (event) => ListTile(
+                    dense: true,
+                    title: Text(
+                      '${event.amountPaise < 0 ? 'Reversed ' : ''}'
+                      '${_money(event.amountPaise.abs() / 100)}',
+                    ),
+                    subtitle: Text(
+                      '${DateFormat('dd MMM yyyy, hh:mm a').format(event.date)}'
+                      ' • ${event.sourceType}',
+                    ),
+                    trailing:
+                        event.amountPaise > 0 &&
+                            !reversedIds.contains(event.id) &&
+                            [
+                              'group_detail',
+                              'group_bulk_confirmed',
+                              'legacy_review_manual',
+                            ].contains(event.sourceType)
+                        ? TextButton(
+                            onPressed: () {
+                              Navigator.pop(dialogContext);
+                              _showReversePaymentDialog(event);
+                            },
+                            child: const Text('Correct'),
+                          )
+                        : null,
+                  ),
+                )
+                .toList(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(AppLocalizations.of(context)!.close),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showSettlementReview(SplitExpenseModel split) async {
+    final repository = context.read<SplitRepository>();
+    final participants = split.participants ?? <SplitParticipantModel>[];
+    late final List<SplitObligationModel> routes;
+    late final List<SplitReviewEffect> effects;
+    try {
+      routes = SplitObligationCalculator.build(split, participants);
+      effects = await repository.getReviewEffects(split.id!);
+    } catch (e) {
+      if (mounted) {
+        showFailureSnackbar(context, 'Cannot review this expense: $e');
+      }
+      return;
+    }
+    if (!mounted) return;
+    final names = {
+      for (final participant in participants)
+        participant.id: participant.contactName ?? 'Unknown',
+    };
+    final contacts = {
+      for (final participant in participants)
+        participant.id: participant.contactId,
+    };
+    String routeName(SplitObligationModel route) =>
+        '${route.fromParticipantId == null ? 'You' : names[route.fromParticipantId]} '
+        '→ ${route.toParticipantId == null ? 'You' : names[route.toParticipantId]} '
+        '(${_money(route.amountPaise / 100)})';
+    final assignments = <int, int?>{};
+    final manualControllers = {
+      for (final route in routes)
+        route.routeOrder: TextEditingController(text: '0.00'),
+    };
+    final noteController = TextEditingController();
+    var acknowledgeCorrection = false;
+    int? parsePaise(String raw) {
+      final value = raw.trim();
+      if (!RegExp(r'^\d+(?:\.\d{1,2})?$').hasMatch(value)) return null;
+      final parts = value.split('.');
+      return int.parse(parts.first) * 100 +
+          (parts.length == 1 ? 0 : int.parse(parts.last.padRight(2, '0')));
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Review group payments'),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Assign each linked contact settlement to the actual transfer.',
+                  ),
+                  const SizedBox(height: 8),
+                  if (effects.isEmpty)
+                    const Text('No linked contact settlements were recorded.'),
+                  ...effects.map((effect) {
+                    final candidates = routes.where((route) {
+                      if (!route.affectsUser) return false;
+                      final contactId =
+                          contacts[route.fromParticipantId ??
+                              route.toParticipantId];
+                      final direction = route.userReceives
+                          ? AppConstants.typeLend
+                          : AppConstants.typeBorrow;
+                      return contactId == effect.contactId &&
+                          direction == effect.direction;
+                    }).toList();
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: DropdownButtonFormField<int>(
+                        initialValue: assignments[effect.id],
+                        isExpanded: true,
+                        decoration: InputDecoration(
+                          labelText:
+                              '${effect.contactName} • ${_money(effect.amountPaise / 100)}',
+                        ),
+                        items: candidates
+                            .map(
+                              (route) => DropdownMenuItem<int>(
+                                value: route.routeOrder,
+                                child: Text(
+                                  routeName(route),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (value) => setDialogState(
+                          () => assignments[effect.id] = value,
+                        ),
+                      ),
+                    );
+                  }),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Add actual payments made outside contact settlements. '
+                    'Old participant paid markers are unverified.',
+                  ),
+                  ...routes.map(
+                    (route) => Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: TextField(
+                        controller: manualControllers[route.routeOrder],
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: InputDecoration(
+                          labelText: routeName(route),
+                          prefixText: '₹ ',
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: noteController,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      labelText: 'How were these payments verified?',
+                    ),
+                  ),
+                  CheckboxListTile(
+                    value: acknowledgeCorrection,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'I confirm any change to the previously '
+                      'unverified contact balances.',
+                    ),
+                    onChanged: (value) => setDialogState(
+                      () => acknowledgeCorrection = value ?? false,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(AppLocalizations.of(context)!.cancel),
+            ),
+            FilledButton(
+              onPressed: () async {
+                if (assignments.length != effects.length ||
+                    assignments.values.any((value) => value == null)) {
+                  showFailureSnackbar(
+                    context,
+                    'Assign every contact settlement.',
+                  );
+                  return;
+                }
+                final manual = <int, int>{};
+                for (final route in routes) {
+                  final amount = parsePaise(
+                    manualControllers[route.routeOrder]!.text,
+                  );
+                  if (amount == null || amount > route.amountPaise) {
+                    showFailureSnackbar(
+                      context,
+                      'Check each route payment amount.',
+                    );
+                    return;
+                  }
+                  manual[route.routeOrder] = amount;
+                }
+                try {
+                  await repository.completeSettlementReview(
+                    split.id!,
+                    effectRouteOrders: assignments.map(
+                      (key, value) => MapEntry(key, value!),
+                    ),
+                    manualPaidByRouteOrder: manual,
+                    note: noteController.text,
+                    acknowledgeBalanceCorrection: acknowledgeCorrection,
+                  );
+                  if (dialogContext.mounted) Navigator.pop(dialogContext);
+                  if (mounted) await _loadSplit();
+                } catch (e) {
+                  if (mounted) showFailureSnackbar(this.context, '$e');
+                }
+              },
+              child: const Text('Complete review'),
+            ),
+          ],
+        ),
+      ),
+    );
+    for (final controller in manualControllers.values) {
+      controller.dispose();
+    }
+    noteController.dispose();
+  }
+
+  void _showReversePaymentDialog(SplitPaymentEventModel event) {
+    final reason = TextEditingController();
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Correct recorded payment'),
+        content: TextField(
+          controller: reason,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Reason for correction'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(AppLocalizations.of(context)!.cancel),
+          ),
+          FilledButton(
+            onPressed: () async {
+              if (reason.text.trim().isEmpty) {
+                showFailureSnackbar(
+                  context,
+                  'Enter a reason for the correction.',
+                );
+                return;
+              }
+              try {
+                await context.read<SplitRepository>().reverseGroupPaymentEvent(
+                  event.id!,
+                  reason.text.trim(),
+                );
+                if (dialogContext.mounted) Navigator.pop(dialogContext);
+                if (mounted) await _loadSplit();
+              } catch (e) {
+                if (mounted) showFailureSnackbar(context, '$e');
+              }
+            },
+            child: const Text('Reverse payment'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showDirectedBulkConfirmation(
+    List<SplitObligationModel> obligations,
+    String Function(int?) name,
+  ) {
+    final pending = obligations
+        .where((item) => item.remainingPaise > 0)
+        .toList();
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Confirm all remaining transfers'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: pending
+                .map(
+                  (item) => Padding(
+                    padding: const EdgeInsets.only(bottom: 5),
+                    child: Text(
+                      '${name(item.fromParticipantId)} → ${name(item.toParticipantId)}: '
+                      '${_money(item.remainingPaise / 100)}',
+                    ),
+                  ),
+                )
+                .toList(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(AppLocalizations.of(context)!.cancel),
+          ),
+          FilledButton(
+            onPressed: () async {
+              try {
+                await context.read<SplitRepository>().settleSplit(_split!.id!);
+                if (dialogContext.mounted) Navigator.pop(dialogContext);
+                if (mounted) await _loadSplit();
+              } catch (e) {
+                if (mounted) showFailureSnackbar(context, '$e');
+              }
+            },
+            child: const Text('Confirm transfers'),
+          ),
+        ],
+      ),
+    );
+  }
+
   // Compact header card with title, status, and date
   Widget _buildHeaderCard(
     SplitExpenseModel split,
@@ -402,9 +1075,21 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
                 ),
                 const SizedBox(width: 8),
                 AppPillBadge(
-                  label: isSettled ? tr.settledBadge : tr.pendingBadge,
-                  icon: isSettled ? Icons.check_circle : Icons.schedule,
-                  color: statusColor,
+                  label:
+                      split.settlementMode ==
+                          SplitExpenseModel.reviewRequiredSettlement
+                      ? 'Needs review'
+                      : (isSettled ? tr.settledBadge : tr.pendingBadge),
+                  icon:
+                      split.settlementMode ==
+                          SplitExpenseModel.reviewRequiredSettlement
+                      ? Icons.warning_amber_rounded
+                      : (isSettled ? Icons.check_circle : Icons.schedule),
+                  color:
+                      split.settlementMode ==
+                          SplitExpenseModel.reviewRequiredSettlement
+                      ? colorScheme.error
+                      : statusColor,
                   fontSize: 10,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
@@ -441,7 +1126,12 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
       0,
       (sum, participant) => sum + participant.shareAmount,
     );
-    final balance = SplitSettlementCalculator.userBalance(split, participants);
+    final obligations = split.obligations ?? <SplitObligationModel>[];
+    final edgeLedger =
+        split.settlementMode == SplitExpenseModel.edgeLedgerSettlement;
+    final balance = edgeLedger
+        ? SplitObligationCalculator.userBalance(obligations) / 100
+        : SplitSettlementCalculator.userBalance(split, participants);
     final isPositive = balance > 0;
     final isSettled = split.status == AppConstants.statusSettled;
     final tr = AppLocalizations.of(context)!;
@@ -454,9 +1144,15 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
       split,
       participants,
     );
-    final totalReceived = collectionProgress.totalPaid;
-    final totalExpected = collectionProgress.totalExpected;
-    final progress = collectionProgress.fraction;
+    final totalReceived = edgeLedger
+        ? SplitObligationCalculator.totalPaid(obligations) / 100
+        : collectionProgress.totalPaid;
+    final totalExpected = edgeLedger
+        ? SplitObligationCalculator.totalExpected(obligations) / 100
+        : collectionProgress.totalExpected;
+    final progress = edgeLedger
+        ? (totalExpected == 0 ? 1.0 : totalReceived / totalExpected)
+        : collectionProgress.fraction;
 
     return Card(
       margin: EdgeInsets.zero,
@@ -513,7 +1209,7 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
               secondaryLabel: tr.youPaid,
               secondaryValue: _money(split.paidByUser),
             ),
-            if (!isSettled) ...[
+            if (!isSettled && (!edgeLedger || balance.abs() >= 0.005)) ...[
               const SizedBox(height: 6),
               AppDialogNotice(
                 color: balanceColor,
@@ -558,7 +1254,7 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
                 ),
               ),
             ],
-            if (participants.isNotEmpty && !isSettled) ...[
+            if (participants.isNotEmpty && !isSettled && !edgeLedger) ...[
               const SizedBox(height: 6),
               Row(
                 children: [
@@ -1062,6 +1758,32 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     bool ignoreSettledPayments = false,
     String? userName,
   }) {
+    if (split.settlementMode == SplitExpenseModel.edgeLedgerSettlement) {
+      final participantsById = {for (final p in participants) p.id: p};
+      String name(int? id) => id == null
+          ? (userName ?? tr.you)
+          : (participantsById[id]?.contactName ?? tr.unknown);
+      return (split.obligations ?? <SplitObligationModel>[])
+          .where(
+            (obligation) =>
+                (ignoreSettledPayments
+                    ? obligation.amountPaise
+                    : obligation.remainingPaise) >
+                0,
+          )
+          .map(
+            (obligation) => _SettlementRouteStep(
+              fromName: name(obligation.fromParticipantId),
+              toName: name(obligation.toParticipantId),
+              amount:
+                  (ignoreSettledPayments
+                      ? obligation.amountPaise
+                      : obligation.remainingPaise) /
+                  100,
+            ),
+          )
+          .toList();
+    }
     final totalsByRoute = <String, _SettlementRouteStep>{};
     final routeParticipants = ignoreSettledPayments
         ? participants
@@ -1888,6 +2610,14 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     final split = _split;
     if (split == null) return;
 
+    if (split.settlementMode == SplitExpenseModel.reviewRequiredSettlement) {
+      showFailureSnackbar(
+        context,
+        'This expense needs settlement review before an invoice can be shared.',
+      );
+      return;
+    }
+
     final tr = AppLocalizations.of(context)!;
     var loadingShown = false;
 
@@ -1944,7 +2674,12 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
       unknownName: tr.unknown,
     );
     final userShare = SplitSettlementCalculator.userShare(split, participants);
-    final balance = SplitSettlementCalculator.userBalance(split, participants);
+    final edgeLedger =
+        split.settlementMode == SplitExpenseModel.edgeLedgerSettlement;
+    final obligations = split.obligations ?? <SplitObligationModel>[];
+    final balance = edgeLedger
+        ? SplitObligationCalculator.userBalance(obligations) / 100
+        : SplitSettlementCalculator.userBalance(split, participants);
     final isSettled = split.status == AppConstants.statusSettled;
     final bills = _billsForDisplay(split, participants);
     final routeSteps = _buildRouteSteps(
@@ -2237,7 +2972,22 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
           remainingAmount: 0,
         ),
       );
-      final remaining = settlement.remainingAmount;
+      final outbound = edgeLedger
+          ? obligations
+                .where((item) => item.fromParticipantId == participant.id)
+                .toList()
+          : <SplitObligationModel>[];
+      final remaining = edgeLedger
+          ? outbound.fold<int>(0, (sum, item) => sum + item.remainingPaise) /
+                100
+          : settlement.remainingAmount;
+      final paidForInvoice = edgeLedger
+          ? participant.copyWith(
+              paid:
+                  outbound.fold<int>(0, (sum, item) => sum + item.paidPaise) /
+                  100,
+            )
+          : participant;
       final rowColor = remaining <= 0
           ? receiveColor
           : settlement.userReceives == false
@@ -2246,7 +2996,7 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
       _drawParticipantInvoiceTableRow(
         canvas,
         Rect.fromLTWH(left, y, right - left, rowHeight),
-        participant,
+        paidForInvoice,
         remaining,
         rowColor,
         textColor,
@@ -2255,6 +3005,13 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
         ownerName,
         settlement.userReceives,
         tr,
+        statusOverride: edgeLedger
+            ? outbound.isEmpty
+                  ? 'No payment needed'
+                  : remaining == 0
+                  ? tr.settled
+                  : 'To pay ${_money(remaining)}'
+            : null,
       );
       y += rowHeight;
     }
@@ -2755,15 +3512,18 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     Color lineColor,
     String ownerName,
     bool? userReceives,
-    AppLocalizations tr,
-  ) {
+    AppLocalizations tr, {
+    String? statusOverride,
+  }) {
     _drawParticipantTableVerticals(canvas, rect, lineColor);
     _drawHorizontalLine(canvas, rect.left, rect.right, rect.bottom, lineColor);
-    final balanceText = remaining <= 0
-        ? tr.settled
-        : userReceives == false
-        ? tr.personPays(ownerName)
-        : tr.paysPerson(ownerName);
+    final balanceText =
+        statusOverride ??
+        (remaining <= 0
+            ? tr.settled
+            : userReceives == false
+            ? tr.personPays(ownerName)
+            : tr.paysPerson(ownerName));
 
     _drawParticipantTableText(
       canvas,
@@ -2804,7 +3564,11 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     _drawParticipantTableText(
       canvas,
       rect,
-      remaining <= 0 ? balanceText : '$balanceText ${_money(remaining)}',
+      statusOverride != null
+          ? balanceText
+          : (remaining <= 0
+                ? balanceText
+                : '$balanceText ${_money(remaining)}'),
       0.81,
       0.17,
       rowColor,

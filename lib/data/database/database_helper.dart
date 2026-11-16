@@ -1,5 +1,7 @@
 import 'dart:developer';
 
+import 'package:borrow_ledger/core/utils/split_obligation_calculator.dart';
+import 'package:borrow_ledger/data/models/split_model.dart';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -12,6 +14,24 @@ class DatabaseHelper {
   factory DatabaseHelper() => _instance;
 
   DatabaseHelper._internal();
+
+  /// Opens an isolated database through the configured sqflite factory.
+  /// Only test code should replace the singleton connection.
+  Future<void> openForTesting(String path) async {
+    await _database?.close();
+    _database = await openDatabase(
+      path,
+      version: AppConstants.dbVersion,
+      onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
+      onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
+    );
+  }
+
+  Future<void> closeForTesting() async {
+    await _database?.close();
+    _database = null;
+  }
 
   Future<Database> get database async {
     if (_database != null) return _database!;
@@ -142,6 +162,7 @@ class DatabaseHelper {
       date TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending',
       allocation_mode TEXT NOT NULL DEFAULT 'legacy',
+      settlement_mode TEXT NOT NULL DEFAULT 'edge_ledger',
       settlement_route_mode TEXT NOT NULL DEFAULT 'optimized',
       settlement_mediator_contact_id INTEGER,
       generated_synced_at TEXT,
@@ -171,6 +192,7 @@ class DatabaseHelper {
     log('DatabaseHelper: Split participants table created');
 
     await _createContactSettlementTables(db);
+    await _createSplitSettlementTables(db);
 
     // Create indexes
     await _createIndexes(db);
@@ -738,6 +760,17 @@ class DatabaseHelper {
       await _createSplitBillSharesTable(db);
     }
 
+    if (oldVersion < 18) {
+      await db.execute(
+        "ALTER TABLE split_expenses ADD COLUMN settlement_mode TEXT NOT NULL DEFAULT 'review_required'",
+      );
+      await db.execute(
+        'ALTER TABLE contact_settlement_effects ADD COLUMN split_obligation_id INTEGER',
+      );
+      await _createSplitSettlementTables(db);
+      await _migrateSafeSplitsToObligations(db);
+    }
+
     // Ensure all indexes exist (for any version upgrade)
     await _createIndexes(db);
     log('DatabaseHelper: Database upgrade completed');
@@ -897,18 +930,18 @@ class DatabaseHelper {
     await _createSplitBillsTable(db);
     await _createSplitBillSharesTable(db);
     await _createContactSettlementTables(db);
-    await db.delete('contact_settlement_effects');
-    await db.delete('contact_settlements');
-    await db.delete('split_bill_shares');
-    await db.delete('split_bills');
-    await db.delete('split_participants');
-    await db.delete('split_expenses');
-    await db.delete('expenses');
-    await db.delete('transactions');
-    await db.delete('contacts');
-    await db.delete('udhari_items');
-    await db.delete('udhari_quantities');
-    await db.delete('shared_spend_purposes');
+    await _createSplitSettlementTables(db);
+    await db.transaction((txn) async {
+      for (final table in [
+        'split_review_audit', 'contact_settlement_effects',
+        'split_payment_events', 'split_obligations', 'contact_settlements',
+        'split_bill_shares', 'split_bills', 'split_participants',
+        'split_expenses', 'expenses', 'transactions', 'contacts',
+        'udhari_items', 'udhari_quantities', 'shared_spend_purposes',
+      ]) {
+        await txn.delete(table);
+      }
+    });
     log('DatabaseHelper: All data cleared');
   }
 
@@ -1047,6 +1080,7 @@ class DatabaseHelper {
         transaction_id INTEGER,
         split_id INTEGER,
         split_participant_id INTEGER,
+        split_obligation_id INTEGER,
         created_at TEXT NOT NULL,
         FOREIGN KEY (settlement_id) REFERENCES contact_settlements (id) ON DELETE CASCADE,
         FOREIGN KEY (transaction_id) REFERENCES transactions (id) ON DELETE SET NULL,
@@ -1054,6 +1088,150 @@ class DatabaseHelper {
         FOREIGN KEY (split_participant_id) REFERENCES split_participants (id) ON DELETE SET NULL
       )
     ''');
+  }
+
+  Future<void> _createSplitSettlementTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS split_review_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        split_id INTEGER NOT NULL,
+        original_participants_json TEXT NOT NULL,
+        original_effects_json TEXT NOT NULL,
+        original_transactions_json TEXT NOT NULL,
+        payment_assignments_json TEXT NOT NULL,
+        note TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (split_id) REFERENCES split_expenses(id) ON DELETE RESTRICT
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS split_obligations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        split_id INTEGER NOT NULL,
+        from_participant_id INTEGER,
+        to_participant_id INTEGER,
+        amount_paise INTEGER NOT NULL CHECK(amount_paise > 0),
+        route_order INTEGER NOT NULL,
+        CHECK(from_participant_id IS NOT to_participant_id),
+        FOREIGN KEY (split_id) REFERENCES split_expenses(id) ON DELETE CASCADE,
+        FOREIGN KEY (from_participant_id) REFERENCES split_participants(id) ON DELETE RESTRICT,
+        FOREIGN KEY (to_participant_id) REFERENCES split_participants(id) ON DELETE RESTRICT
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS split_payment_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        obligation_id INTEGER NOT NULL,
+        amount_paise INTEGER NOT NULL CHECK(amount_paise != 0),
+        source_type TEXT NOT NULL,
+        source_id INTEGER,
+        reverses_event_id INTEGER,
+        date TEXT NOT NULL,
+        FOREIGN KEY (obligation_id) REFERENCES split_obligations(id) ON DELETE RESTRICT,
+        FOREIGN KEY (reverses_event_id) REFERENCES split_payment_events(id) ON DELETE RESTRICT
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_split_obligations_split ON split_obligations(split_id, route_order)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_split_payment_events_obligation ON split_payment_events(obligation_id)',
+    );
+    await db.execute(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_split_payment_reversal ON split_payment_events(reverses_event_id) WHERE reverses_event_id IS NOT NULL',
+    );
+  }
+
+  Future<void> _migrateSafeSplitsToObligations(Database db) async {
+    final splitRows = await db.query('split_expenses');
+    for (final row in splitRows) {
+      final split = SplitExpenseModel.fromMap(row);
+      final splitId = split.id!;
+      if (split.status == AppConstants.statusSettled) continue;
+
+      final participantRows = await db.query(
+        'split_participants',
+        where: 'split_id = ?',
+        whereArgs: [splitId],
+      );
+      final participants = participantRows
+          .map(SplitParticipantModel.fromMap)
+          .toList();
+      if (participants.any((participant) => participant.paid != 0)) continue;
+      final effectRows = await db.query(
+        'contact_settlement_effects',
+        columns: ['id'],
+        where: 'split_id = ?',
+        whereArgs: [splitId],
+        limit: 1,
+      );
+      if (effectRows.isNotEmpty) continue;
+
+      await db.execute('SAVEPOINT split_migration_$splitId');
+      try {
+        final obligations = SplitObligationCalculator.build(
+          split,
+          participants,
+        );
+        final contactByParticipant = {
+          for (final participant in participants)
+            participant.id!: participant.contactId,
+        };
+        final expected = <String, int>{};
+        for (final obligation in obligations.where(
+          (item) => item.affectsUser,
+        )) {
+          final participantId =
+              obligation.fromParticipantId ?? obligation.toParticipantId!;
+          final contactId = contactByParticipant[participantId]!;
+          final type = obligation.userReceives
+              ? AppConstants.typeLend
+              : AppConstants.typeBorrow;
+          final key = '$contactId:$type';
+          expected.update(
+            key,
+            (amount) => amount + obligation.amountPaise,
+            ifAbsent: () => obligation.amountPaise,
+          );
+        }
+        final transactionRows = await db.query(
+          'transactions',
+          columns: ['contact_id', 'type', 'amount'],
+          where: 'source_type = ? AND source_id = ?',
+          whereArgs: [AppConstants.sourceTypeSplit, splitId],
+        );
+        final recorded = <String, int>{};
+        for (final transaction in transactionRows) {
+          final key = '${transaction['contact_id']}:${transaction['type']}';
+          final paise = ((transaction['amount'] as num).toDouble() * 100)
+              .round();
+          recorded.update(
+            key,
+            (amount) => amount + paise,
+            ifAbsent: () => paise,
+          );
+        }
+        if (expected.length != recorded.length ||
+            expected.keys.any((key) => expected[key] != recorded[key])) {
+          await db.execute('RELEASE SAVEPOINT split_migration_$splitId');
+          continue;
+        }
+        for (final obligation in obligations) {
+          await db.insert('split_obligations', obligation.toMap());
+        }
+        await db.update(
+          'split_expenses',
+          {'settlement_mode': SplitExpenseModel.edgeLedgerSettlement},
+          where: 'id = ?',
+          whereArgs: [splitId],
+        );
+        await db.execute('RELEASE SAVEPOINT split_migration_$splitId');
+      } catch (_) {
+        await db.execute('ROLLBACK TO SAVEPOINT split_migration_$splitId');
+        await db.execute('RELEASE SAVEPOINT split_migration_$splitId');
+        // Keep incomplete or inconsistent historical records for review.
+      }
+    }
   }
 
   Future<void> _migrateExistingSplitsToBills(Database db) async {
