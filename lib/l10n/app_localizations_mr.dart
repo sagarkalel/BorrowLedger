@@ -1051,6 +1051,43 @@ class AppLocalizationsMr extends AppLocalizations {
   String get reviewAndSettleSplit => 'तपासा आणि ग्रुप खर्च नील करा';
 
   @override
+  String get settleObligation => 'नील करा';
+
+  @override
+  String settleRouteAmount(String amount) {
+    return '$amount नील करा';
+  }
+
+  @override
+  String get recordPartialPayment => 'अंशतः पेमेंट नोंदवा';
+
+  @override
+  String get recordPayment => 'पेमेंट नोंदवा';
+
+  @override
+  String get settleAllRemainingTransfers => 'उर्वरित सर्व व्यवहार नील करा';
+
+  @override
+  String get confirmTransfer => 'व्यवहाराची पुष्टी करा';
+
+  @override
+  String confirmFullTransfer(String amount) {
+    return 'या व्यवहाराची उर्वरित पूर्ण रक्कम $amount भरली म्हणून नोंदवायची?';
+  }
+
+  @override
+  String get confirmAllTransfersActuallyPaid =>
+      'यामुळे यादीतील सर्व व्यवहार भरलेले म्हणून नोंदवले जातील. प्रत्येक व्यवहार प्रत्यक्ष पूर्ण झाला असेल तरच पुष्टी करा.';
+
+  @override
+  String get settlementBalancesChanged =>
+      'उर्वरित व्यवहारांमध्ये बदल झाला आहे. खर्च रीफ्रेश करून पुन्हा तपासा.';
+
+  @override
+  String get partialPaymentAmountInvalid =>
+      'शून्यापेक्षा जास्त आणि उर्वरित रकमेपेक्षा जास्त नसलेली रक्कम भरा.';
+
+  @override
   String get notPaidYet => 'अजून भरले नाही';
 
   @override

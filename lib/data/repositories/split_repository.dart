@@ -1369,8 +1369,12 @@ class SplitRepository {
     return SplitParticipantModel.fromMap(maps.first);
   }
 
-  // Settle entire split - marks all participants as fully paid**
-  Future<void> settleSplit(int splitId) async {
+  /// Records all remaining obligations as settled for edge-ledger expenses.
+  /// The legacy participant-paid path remains for pre-ledger expenses.
+  Future<void> settleSplit(
+    int splitId, {
+    Map<int, int>? expectedRemainingPaiseByObligation,
+  }) async {
     await _dbHelper.transaction((txn) async {
       final splitRows = await txn.query(
         'split_expenses',
@@ -1390,6 +1394,22 @@ class SplitRepository {
           txn,
           splitId,
         );
+        if (expectedRemainingPaiseByObligation != null) {
+          final currentRemaining = {
+            for (final obligation in obligations)
+              if (obligation.remainingPaise > 0)
+                obligation.id!: obligation.remainingPaise,
+          };
+          final expected = expectedRemainingPaiseByObligation;
+          if (currentRemaining.length != expected.length ||
+              expected.entries.any(
+                (entry) => currentRemaining[entry.key] != entry.value,
+              )) {
+            throw StateError(
+              'The remaining transfers changed. Refresh the expense and review them again.',
+            );
+          }
+        }
         for (final obligation in obligations) {
           if (obligation.remainingPaise > 0) {
             await SplitSettlementStore.recordPayment(
@@ -1397,11 +1417,16 @@ class SplitRepository {
               obligationId: obligation.id!,
               amountPaise: obligation.remainingPaise,
               sourceType: 'group_bulk_confirmed',
+              expectedRemainingPaise:
+                  expectedRemainingPaiseByObligation?[obligation.id!],
             );
           }
         }
         await _syncSplitTransactionsInTransaction(txn, splitId);
         return;
+      }
+      if (expectedRemainingPaiseByObligation != null) {
+        throw StateError('A route snapshot is invalid for this expense.');
       }
       final participants = await _getParticipantsBySplitIdInTransaction(
         txn,

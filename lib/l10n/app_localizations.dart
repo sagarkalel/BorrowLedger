@@ -2074,6 +2074,66 @@ abstract class AppLocalizations {
   /// **'Review & Settle Group Expense'**
   String get reviewAndSettleSplit;
 
+  /// No description provided for @settleObligation.
+  ///
+  /// In en, this message translates to:
+  /// **'Settle'**
+  String get settleObligation;
+
+  /// No description provided for @settleRouteAmount.
+  ///
+  /// In en, this message translates to:
+  /// **'Settle {amount}'**
+  String settleRouteAmount(String amount);
+
+  /// No description provided for @recordPartialPayment.
+  ///
+  /// In en, this message translates to:
+  /// **'Record partial payment'**
+  String get recordPartialPayment;
+
+  /// No description provided for @recordPayment.
+  ///
+  /// In en, this message translates to:
+  /// **'Record payment'**
+  String get recordPayment;
+
+  /// No description provided for @settleAllRemainingTransfers.
+  ///
+  /// In en, this message translates to:
+  /// **'Settle all remaining transfers'**
+  String get settleAllRemainingTransfers;
+
+  /// No description provided for @confirmTransfer.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm transfer'**
+  String get confirmTransfer;
+
+  /// No description provided for @confirmFullTransfer.
+  ///
+  /// In en, this message translates to:
+  /// **'Record {amount} as paid in full for this transfer?'**
+  String confirmFullTransfer(String amount);
+
+  /// No description provided for @confirmAllTransfersActuallyPaid.
+  ///
+  /// In en, this message translates to:
+  /// **'This records every listed transfer as paid. Confirm only if each transfer has actually been settled.'**
+  String get confirmAllTransfersActuallyPaid;
+
+  /// No description provided for @settlementBalancesChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'The remaining transfers changed. Refresh the expense and review them again.'**
+  String get settlementBalancesChanged;
+
+  /// No description provided for @partialPaymentAmountInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an amount greater than zero and no greater than the remaining amount.'**
+  String get partialPaymentAmountInvalid;
+
   /// No description provided for @notPaidYet.
   ///
   /// In en, this message translates to:

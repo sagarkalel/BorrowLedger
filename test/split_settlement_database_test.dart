@@ -174,6 +174,155 @@ void main() {
   );
 
   test(
+    'individual, contact, and group payments update one shared obligation ledger',
+    () async {
+      final initial = (await splits.getSplitById(splitId))!;
+      final userToAadarsh = initial.obligations!.singleWhere(
+        (obligation) => obligation.fromParticipantId == null,
+      );
+
+      await splits.recordObligationPayment(
+        userToAadarsh.id!,
+        3000,
+        expectedRemainingPaise: 10000,
+      );
+      var afterIndividualPartial = (await splits.getSplitById(splitId))!;
+      expect(
+        afterIndividualPartial.obligations!
+            .singleWhere((obligation) => obligation.id == userToAadarsh.id)
+            .remainingPaise,
+        7000,
+      );
+
+      final contactPreview = await transactions.getContactSettlementPreview(
+        aadarshId,
+      );
+      final contactComponent = contactPreview.components.singleWhere(
+        (component) => component.obligationId == userToAadarsh.id,
+      );
+      await transactions.settleContactBalance(
+        contactId: aadarshId,
+        settleFull: false,
+        amount: 20,
+        paymentDescription: 'Paid from contact screen',
+        offsetDescription: 'Offset',
+        expectedPreviewToken: contactPreview.token,
+        directAllocationPaise: 0,
+        obligationAllocationsPaise: {contactComponent.obligationId: 2000},
+      );
+      final afterContactPartial = (await splits.getSplitById(splitId))!;
+      expect(
+        afterContactPartial.obligations!
+            .singleWhere((obligation) => obligation.id == userToAadarsh.id)
+            .remainingPaise,
+        5000,
+      );
+
+      await splits.recordObligationPayment(
+        userToAadarsh.id!,
+        5000,
+        expectedRemainingPaise: 5000,
+      );
+      afterIndividualPartial = (await splits.getSplitById(splitId))!;
+      final outstandingSnapshot = {
+        for (final obligation in afterIndividualPartial.obligations!)
+          if (obligation.remainingPaise > 0)
+            obligation.id!: obligation.remainingPaise,
+      };
+      await splits.settleSplit(
+        splitId,
+        expectedRemainingPaiseByObligation: outstandingSnapshot,
+      );
+
+      final settled = (await splits.getSplitById(splitId))!;
+      expect(settled.status, AppConstants.statusSettled);
+      expect(
+        settled.obligations!.fold<int>(
+          0,
+          (sum, obligation) => sum + obligation.remainingPaise,
+        ),
+        0,
+      );
+      expect(
+        settled.obligations!.fold<int>(
+          0,
+          (sum, obligation) => sum + obligation.paidPaise,
+        ),
+        30000,
+      );
+      expect(
+        (await splits.getObligationPaymentEvents(
+          userToAadarsh.id!,
+        )).map((event) => event.amountPaise).toList(),
+        [3000, 2000, 5000],
+      );
+      expect(
+        (await transactions.getContactActivityStats(aadarshId))['net_balance'],
+        0,
+      );
+    },
+  );
+
+  test(
+    'stale group confirmation rolls back and requires a fresh snapshot',
+    () async {
+      final before = (await splits.getSplitById(splitId))!;
+      final staleSnapshot = {
+        for (final obligation in before.obligations!)
+          if (obligation.remainingPaise > 0)
+            obligation.id!: obligation.remainingPaise,
+      };
+      final selected = before.obligations!.first;
+      await splits.recordObligationPayment(
+        selected.id!,
+        1000,
+        expectedRemainingPaise: selected.remainingPaise,
+      );
+
+      await expectLater(
+        splits.settleSplit(
+          splitId,
+          expectedRemainingPaiseByObligation: staleSnapshot,
+        ),
+        throwsStateError,
+      );
+      var afterStaleAttempt = (await splits.getSplitById(splitId))!;
+      expect(
+        afterStaleAttempt.obligations!.fold<int>(
+          0,
+          (sum, obligation) => sum + obligation.paidPaise,
+        ),
+        1000,
+      );
+      expect(
+        afterStaleAttempt.obligations!.every(
+          (obligation) => obligation.remainingPaise > 0,
+        ),
+        isTrue,
+      );
+
+      final freshSnapshot = {
+        for (final obligation in afterStaleAttempt.obligations!)
+          if (obligation.remainingPaise > 0)
+            obligation.id!: obligation.remainingPaise,
+      };
+      await splits.settleSplit(
+        splitId,
+        expectedRemainingPaiseByObligation: freshSnapshot,
+      );
+      afterStaleAttempt = (await splits.getSplitById(splitId))!;
+      expect(afterStaleAttempt.status, AppConstants.statusSettled);
+      expect(
+        afterStaleAttempt.obligations!.fold<int>(
+          0,
+          (sum, obligation) => sum + obligation.paidPaise,
+        ),
+        30000,
+      );
+    },
+  );
+
+  test(
     'generated contact balance cannot be edited outside its obligation',
     () async {
       final db = await DatabaseHelper().database;

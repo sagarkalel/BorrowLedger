@@ -37,6 +37,118 @@ class SettleDialog extends StatefulWidget {
   State<SettleDialog> createState() => _SettleDialogState();
 }
 
+/// Compact full/partial choice shared by contact and group-route settlements.
+class SettlementModeSelector extends StatelessWidget {
+  final bool isPartial;
+  final ValueChanged<bool> onChanged;
+  final Color activeColor;
+  final Color inactiveColor;
+
+  const SettlementModeSelector({
+    super.key,
+    required this.isPartial,
+    required this.onChanged,
+    required this.activeColor,
+    required this.inactiveColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tr = AppLocalizations.of(context)!;
+    final colorScheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: colorScheme.onSurface.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _SettlementModeOption(
+              label: tr.fullSettlement,
+              icon: Icons.check_circle_outline,
+              isSelected: !isPartial,
+              activeColor: activeColor,
+              inactiveColor: inactiveColor,
+              onTap: () => onChanged(false),
+            ),
+          ),
+          Expanded(
+            child: _SettlementModeOption(
+              label: tr.partial,
+              icon: Icons.payments_outlined,
+              isSelected: isPartial,
+              activeColor: activeColor,
+              inactiveColor: inactiveColor,
+              onTap: () => onChanged(true),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SettlementModeOption extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final bool isSelected;
+  final Color activeColor;
+  final Color inactiveColor;
+  final VoidCallback onTap;
+
+  const _SettlementModeOption({
+    required this.label,
+    required this.icon,
+    required this.isSelected,
+    required this.activeColor,
+    required this.inactiveColor,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: label,
+      child: ExcludeSemantics(
+        child: GestureDetector(
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            decoration: BoxDecoration(
+              color: isSelected ? activeColor : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  icon,
+                  size: 16,
+                  color: isSelected ? Colors.white : inactiveColor,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                    color: isSelected ? Colors.white : inactiveColor,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SettleDialogState extends State<SettleDialog> {
   bool _isPartialSettle = false;
   final _amountController = TextEditingController();
@@ -191,36 +303,16 @@ class _SettleDialogState extends State<SettleDialog> {
                 ],
 
                 if (showPartialOption) ...[
-                  Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: colorScheme.onSurface.withValues(alpha: 0.05),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: _buildSettleTypeButton(
-                            label: tr.fullSettlement,
-                            icon: Icons.check_circle_outline,
-                            isSelected: !_isPartialSettle,
-                            onTap: () {
-                              setState(() => _isPartialSettle = false);
-                              _amountController.clear();
-                            },
-                          ),
-                        ),
-                        Expanded(
-                          child: _buildSettleTypeButton(
-                            label: tr.partial,
-                            icon: Icons.payments_outlined,
-                            isSelected: _isPartialSettle,
-                            onTap: () =>
-                                setState(() => _isPartialSettle = true),
-                          ),
-                        ),
-                      ],
-                    ),
+                  SettlementModeSelector(
+                    isPartial: _isPartialSettle,
+                    activeColor: color,
+                    inactiveColor: widget.isDark
+                        ? Colors.grey[400]!
+                        : Colors.grey[700]!,
+                    onChanged: (isPartial) {
+                      setState(() => _isPartialSettle = isPartial);
+                      if (!isPartial) _amountController.clear();
+                    },
                   ),
                   const SizedBox(height: 16),
                 ],
@@ -360,52 +452,6 @@ class _SettleDialogState extends State<SettleDialog> {
               ],
             ),
           ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSettleTypeButton({
-    required String label,
-    required IconData icon,
-    required bool isSelected,
-    required VoidCallback onTap,
-  }) {
-    final color = widget.isPositive
-        ? AppTheme.moneyInColor
-        : AppTheme.moneyOutColor;
-
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        decoration: BoxDecoration(
-          color: isSelected ? color : Colors.transparent,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              icon,
-              size: 16,
-              color: isSelected
-                  ? Colors.white
-                  : (widget.isDark ? Colors.grey[400] : Colors.grey[700]),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                color: isSelected
-                    ? Colors.white
-                    : (widget.isDark ? Colors.grey[400] : Colors.grey[700]),
-              ),
-            ),
-          ],
         ),
       ),
     );

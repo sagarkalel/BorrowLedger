@@ -18,6 +18,7 @@ import 'package:borrow_ledger/presentation/widgets/custom_text_field.dart';
 import 'package:borrow_ledger/presentation/widgets/delete_split_expense_dialog.dart';
 import 'package:borrow_ledger/presentation/widgets/share_name_prompt.dart';
 import 'package:borrow_ledger/presentation/widgets/split_user_share_summary.dart';
+import 'package:borrow_ledger/presentation/widgets/settle_txn_dialog_with_partial_payment.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -472,51 +473,109 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
                 return Card(
                   margin: const EdgeInsets.only(bottom: 5),
                   child: Padding(
-                    padding: const EdgeInsets.all(10),
+                    padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
                     child: Row(
                       children: [
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(
-                                '$from → $to',
-                                maxLines: 2,
-                                style: AppTextStyles.body2.copyWith(
-                                  fontWeight: FontWeight.w700,
+                              Tooltip(
+                                message: '$from → $to',
+                                child: Text(
+                                  '$from → $to',
+                                  semanticsLabel: '$from → $to',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTextStyles.body2.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
                               ),
-                              Text(
-                                remaining == 0
-                                    ? tr.settledBadge
-                                    : obligation.paidPaise == 0
-                                    ? tr.pendingSettlements
-                                    : '${_money(obligation.paidPaise / 100)} paid • ${_money(remaining / 100)} left',
-                                style: AppTextStyles.caption.copyWith(
-                                  color: colorScheme.onSurfaceVariant,
+                              const SizedBox(height: 6),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(4),
+                                child: LinearProgressIndicator(
+                                  minHeight: 4,
+                                  value: obligation.amountPaise == 0
+                                      ? 1
+                                      : (obligation.paidPaise /
+                                                obligation.amountPaise)
+                                            .clamp(0.0, 1.0),
+                                  backgroundColor:
+                                      colorScheme.surfaceContainerHighest,
+                                  color: remaining == 0
+                                      ? AppTheme.success
+                                      : colorScheme.primary,
                                 ),
                               ),
-                              if (obligation.paidPaise > 0)
-                                TextButton(
-                                  onPressed: () =>
-                                      _showObligationHistory(obligation),
-                                  child: const Text('Payment history'),
-                                ),
+                              const SizedBox(height: 4),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      remaining == 0
+                                          ? '${tr.settledBadge} • ${tr.paid}: '
+                                                '${_money(obligation.amountPaise / 100)}'
+                                          : obligation.paidPaise == 0
+                                          ? '${tr.remaining}: ${_money(remaining / 100)}'
+                                          : '${tr.paid}: '
+                                                '${_money(obligation.paidPaise / 100)} • '
+                                                '${tr.remaining}: ${_money(remaining / 100)}',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppTextStyles.caption.copyWith(
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                  if (obligation.paidPaise > 0)
+                                    InkWell(
+                                      borderRadius: BorderRadius.circular(4),
+                                      onTap: () =>
+                                          _showObligationHistory(obligation),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 4,
+                                        ),
+                                        child: Text(
+                                          'Payment history',
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          style: AppTextStyles.caption.copyWith(
+                                            color: colorScheme.primary,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
                             ],
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 4),
                         if (remaining > 0)
-                          TextButton(
+                          IconButton.filledTonal(
+                            tooltip: tr.settleObligation,
                             onPressed: () => _showObligationPaymentDialog(
                               obligation,
                               from,
                               to,
                             ),
-                            child: Text(_money(remaining / 100)),
+                            icon: const Icon(Icons.payments_outlined, size: 20),
+                            // icon: Text(tr.settleObligation),
                           )
                         else
-                          Icon(Icons.check_circle, color: AppTheme.success),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Icon(
+                              Icons.check_circle,
+                              color: AppTheme.success,
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -565,7 +624,7 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
                 FilledButton(
                   onPressed: () =>
                       _showDirectedBulkConfirmation(obligations, name),
-                  child: Text(tr.reviewAndSettleSplit),
+                  child: Text(tr.settleAllRemainingTransfers),
                 ),
               ],
             ],
@@ -581,81 +640,21 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     );
   }
 
-  void _showObligationPaymentDialog(
+  Future<void> _showObligationPaymentDialog(
     SplitObligationModel obligation,
     String from,
     String to,
-  ) {
-    final controller = TextEditingController(
-      text: (obligation.remainingPaise / 100).toStringAsFixed(2),
-    );
-    showDialog<void>(
+  ) async {
+    final recorded = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text('$from → $to'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('Remaining: ${_money(obligation.remainingPaise / 100)}'),
-            TextField(
-              controller: controller,
-              autofocus: true,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              decoration: const InputDecoration(
-                labelText: 'Amount paid',
-                prefixText: '₹ ',
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: Text(AppLocalizations.of(context)!.cancel),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final raw = controller.text.trim();
-              final match = RegExp(r'^\d+(?:\.\d{1,2})?$').firstMatch(raw);
-              if (match == null) {
-                showFailureSnackbar(
-                  context,
-                  'Enter a valid amount in rupees and paise.',
-                );
-                return;
-              }
-              final pieces = raw.split('.');
-              final paise =
-                  int.parse(pieces[0]) * 100 +
-                  (pieces.length == 1
-                      ? 0
-                      : int.parse(pieces[1].padRight(2, '0')));
-              if (paise <= 0 || paise > obligation.remainingPaise) {
-                showFailureSnackbar(
-                  context,
-                  'Amount must be within the remaining payment.',
-                );
-                return;
-              }
-              try {
-                await context.read<SplitRepository>().recordObligationPayment(
-                  obligation.id!,
-                  paise,
-                  expectedRemainingPaise: obligation.remainingPaise,
-                );
-                if (dialogContext.mounted) Navigator.pop(dialogContext);
-                if (mounted) await _loadSplit();
-              } catch (e) {
-                if (mounted) showFailureSnackbar(context, '$e');
-              }
-            },
-            child: const Text('Record payment'),
-          ),
-        ],
+      builder: (_) => _ObligationPaymentDialog(
+        obligation: obligation,
+        from: from,
+        to: to,
+        repository: context.read<SplitRepository>(),
       ),
     );
+    if (recorded == true && mounted) await _loadSplit();
   }
 
   Future<void> _showObligationHistory(SplitObligationModel obligation) async {
@@ -739,180 +738,19 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
       for (final participant in participants)
         participant.id: participant.contactId,
     };
-    String routeName(SplitObligationModel route) =>
-        '${route.fromParticipantId == null ? 'You' : names[route.fromParticipantId]} '
-        '→ ${route.toParticipantId == null ? 'You' : names[route.toParticipantId]} '
-        '(${_money(route.amountPaise / 100)})';
-    final assignments = <int, int?>{};
-    final manualControllers = {
-      for (final route in routes)
-        route.routeOrder: TextEditingController(text: '0.00'),
-    };
-    final noteController = TextEditingController();
-    var acknowledgeCorrection = false;
-    int? parsePaise(String raw) {
-      final value = raw.trim();
-      if (!RegExp(r'^\d+(?:\.\d{1,2})?$').hasMatch(value)) return null;
-      final parts = value.split('.');
-      return int.parse(parts.first) * 100 +
-          (parts.length == 1 ? 0 : int.parse(parts.last.padRight(2, '0')));
-    }
-
-    await showDialog<void>(
+    final result = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Review group payments'),
-          content: SizedBox(
-            width: 480,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Assign each linked contact settlement to the actual transfer.',
-                  ),
-                  const SizedBox(height: 8),
-                  if (effects.isEmpty)
-                    const Text('No linked contact settlements were recorded.'),
-                  ...effects.map((effect) {
-                    final candidates = routes.where((route) {
-                      if (!route.affectsUser) return false;
-                      final contactId =
-                          contacts[route.fromParticipantId ??
-                              route.toParticipantId];
-                      final direction = route.userReceives
-                          ? AppConstants.typeLend
-                          : AppConstants.typeBorrow;
-                      return contactId == effect.contactId &&
-                          direction == effect.direction;
-                    }).toList();
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: DropdownButtonFormField<int>(
-                        initialValue: assignments[effect.id],
-                        isExpanded: true,
-                        decoration: InputDecoration(
-                          labelText:
-                              '${effect.contactName} • ${_money(effect.amountPaise / 100)}',
-                        ),
-                        items: candidates
-                            .map(
-                              (route) => DropdownMenuItem<int>(
-                                value: route.routeOrder,
-                                child: Text(
-                                  routeName(route),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (value) => setDialogState(
-                          () => assignments[effect.id] = value,
-                        ),
-                      ),
-                    );
-                  }),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Add actual payments made outside contact settlements. '
-                    'Old participant paid markers are unverified.',
-                  ),
-                  ...routes.map(
-                    (route) => Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: TextField(
-                        controller: manualControllers[route.routeOrder],
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        decoration: InputDecoration(
-                          labelText: routeName(route),
-                          prefixText: '₹ ',
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: noteController,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      labelText: 'How were these payments verified?',
-                    ),
-                  ),
-                  CheckboxListTile(
-                    value: acknowledgeCorrection,
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'I confirm any change to the previously '
-                      'unverified contact balances.',
-                    ),
-                    onChanged: (value) => setDialogState(
-                      () => acknowledgeCorrection = value ?? false,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: Text(AppLocalizations.of(context)!.cancel),
-            ),
-            FilledButton(
-              onPressed: () async {
-                if (assignments.length != effects.length ||
-                    assignments.values.any((value) => value == null)) {
-                  showFailureSnackbar(
-                    context,
-                    'Assign every contact settlement.',
-                  );
-                  return;
-                }
-                final manual = <int, int>{};
-                for (final route in routes) {
-                  final amount = parsePaise(
-                    manualControllers[route.routeOrder]!.text,
-                  );
-                  if (amount == null || amount > route.amountPaise) {
-                    showFailureSnackbar(
-                      context,
-                      'Check each route payment amount.',
-                    );
-                    return;
-                  }
-                  manual[route.routeOrder] = amount;
-                }
-                try {
-                  await repository.completeSettlementReview(
-                    split.id!,
-                    effectRouteOrders: assignments.map(
-                      (key, value) => MapEntry(key, value!),
-                    ),
-                    manualPaidByRouteOrder: manual,
-                    note: noteController.text,
-                    acknowledgeBalanceCorrection: acknowledgeCorrection,
-                  );
-                  if (dialogContext.mounted) Navigator.pop(dialogContext);
-                  if (mounted) await _loadSplit();
-                } catch (e) {
-                  if (mounted) showFailureSnackbar(this.context, '$e');
-                }
-              },
-              child: const Text('Complete review'),
-            ),
-          ],
-        ),
+      builder: (_) => _SettlementReviewDialog(
+        splitId: split.id!,
+        participants: participants,
+        routes: routes,
+        effects: effects,
+        names: names,
+        contacts: contacts,
+        repository: repository,
       ),
     );
-    for (final controller in manualControllers.values) {
-      controller.dispose();
-    }
-    noteController.dispose();
+    if (result == true && mounted) await _loadSplit();
   }
 
   void _showReversePaymentDialog(SplitPaymentEventModel event) {
@@ -958,54 +796,34 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     );
   }
 
-  void _showDirectedBulkConfirmation(
+  Future<void> _showDirectedBulkConfirmation(
     List<SplitObligationModel> obligations,
     String Function(int?) name,
-  ) {
+  ) async {
     final pending = obligations
         .where((item) => item.remainingPaise > 0)
         .toList();
-    showDialog<void>(
+    if (pending.isEmpty) return;
+    final expectedRemaining = {
+      for (final item in pending) item.id!: item.remainingPaise,
+    };
+    final transferLabels = pending
+        .map(
+          (item) =>
+              '${name(item.fromParticipantId)} → ${name(item.toParticipantId)}: '
+              '${_money(item.remainingPaise / 100)}',
+        )
+        .toList();
+    final result = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Confirm all remaining transfers'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: pending
-                .map(
-                  (item) => Padding(
-                    padding: const EdgeInsets.only(bottom: 5),
-                    child: Text(
-                      '${name(item.fromParticipantId)} → ${name(item.toParticipantId)}: '
-                      '${_money(item.remainingPaise / 100)}',
-                    ),
-                  ),
-                )
-                .toList(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: Text(AppLocalizations.of(context)!.cancel),
-          ),
-          FilledButton(
-            onPressed: () async {
-              try {
-                await context.read<SplitRepository>().settleSplit(_split!.id!);
-                if (dialogContext.mounted) Navigator.pop(dialogContext);
-                if (mounted) await _loadSplit();
-              } catch (e) {
-                if (mounted) showFailureSnackbar(context, '$e');
-              }
-            },
-            child: const Text('Confirm transfers'),
-          ),
-        ],
+      builder: (_) => _DirectedBulkSettlementDialog(
+        splitId: _split!.id!,
+        repository: context.read<SplitRepository>(),
+        expectedRemainingPaiseByObligation: expectedRemaining,
+        transferLabels: transferLabels,
       ),
     );
+    if (result == true && mounted) await _loadSplit();
   }
 
   // Compact header card with title, status, and date
@@ -3676,6 +3494,678 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
             Navigator.pop(pageContext, true);
           }
         },
+      ),
+    );
+  }
+}
+
+class _SettlementReviewDialog extends StatefulWidget {
+  final int splitId;
+  final List<SplitParticipantModel> participants;
+  final List<SplitObligationModel> routes;
+  final List<SplitReviewEffect> effects;
+  final Map<int?, String> names;
+  final Map<int?, int> contacts;
+  final SplitRepository repository;
+
+  const _SettlementReviewDialog({
+    required this.splitId,
+    required this.participants,
+    required this.routes,
+    required this.effects,
+    required this.names,
+    required this.contacts,
+    required this.repository,
+  });
+
+  @override
+  State<_SettlementReviewDialog> createState() =>
+      _SettlementReviewDialogState();
+}
+
+class _SettlementReviewDialogState extends State<_SettlementReviewDialog> {
+  final Map<int, int?> _assignments = {};
+  final Map<int, TextEditingController> _manualControllers = {};
+  final TextEditingController _noteController = TextEditingController();
+  bool _acknowledgeCorrection = false;
+  bool _isSaving = false;
+  String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    for (final route in widget.routes) {
+      _manualControllers[route.routeOrder] = TextEditingController(
+        text: '0.00',
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final controller in _manualControllers.values) {
+      controller.dispose();
+    }
+    _noteController.dispose();
+    super.dispose();
+  }
+
+  String _routeName(SplitObligationModel route) {
+    final from = route.fromParticipantId == null
+        ? 'You'
+        : (widget.names[route.fromParticipantId] ?? 'Unknown');
+    final to = route.toParticipantId == null
+        ? 'You'
+        : (widget.names[route.toParticipantId] ?? 'Unknown');
+    return '$from → $to (${CurrencyFormatter.format(route.amountPaise / 100)})';
+  }
+
+  int? _parsePaise(String raw) {
+    final value = raw.trim();
+    if (!RegExp(r'^\d+(?:\.\d{1,2})?$').hasMatch(value)) return null;
+    final parts = value.split('.');
+    final paise =
+        '${parts.first}${parts.length == 1 ? '00' : parts.last.padRight(2, '0')}';
+    return int.tryParse(paise);
+  }
+
+  void _setError(String message) {
+    if (!_isSaving) setState(() => _errorMessage = message);
+  }
+
+  String _messageFor(Object error) {
+    return error
+        .toString()
+        .replaceFirst(RegExp(r'^(Bad state|Invalid argument\(s\)): '), '')
+        .replaceFirst('Exception: ', '');
+  }
+
+  Future<void> _submit() async {
+    if (_isSaving) return;
+    if (_assignments.length != widget.effects.length ||
+        _assignments.values.any((value) => value == null)) {
+      _setError('Assign every contact settlement.');
+      return;
+    }
+
+    final manual = <int, int>{};
+    for (final route in widget.routes) {
+      final value = _parsePaise(_manualControllers[route.routeOrder]!.text);
+      if (value == null || value > route.amountPaise) {
+        _setError('Check each route payment amount.');
+        return;
+      }
+      manual[route.routeOrder] = value;
+    }
+
+    setState(() {
+      _isSaving = true;
+      _errorMessage = null;
+    });
+    try {
+      await widget.repository.completeSettlementReview(
+        widget.splitId,
+        effectRouteOrders: _assignments.map(
+          (key, value) => MapEntry(key, value!),
+        ),
+        manualPaidByRouteOrder: manual,
+        note: _noteController.text,
+        acknowledgeBalanceCorrection: _acknowledgeCorrection,
+      );
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _errorMessage = _messageFor(error);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return PopScope(
+      canPop: !_isSaving,
+      child: AlertDialog(
+        title: const Text('Review group payments'),
+        content: SizedBox(
+          width: 480,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Assign each linked contact settlement to the actual transfer.',
+                ),
+                const SizedBox(height: 8),
+                if (_errorMessage != null) ...[
+                  Semantics(
+                    liveRegion: true,
+                    child: Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: colorScheme.errorContainer,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.error_outline_rounded,
+                            color: colorScheme.onErrorContainer,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _errorMessage!,
+                              style: TextStyle(
+                                color: colorScheme.onErrorContainer,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                if (widget.effects.isEmpty)
+                  const Text('No linked contact settlements were recorded.'),
+                ...widget.effects.map((effect) {
+                  final candidates = widget.routes.where((route) {
+                    if (!route.affectsUser) return false;
+                    final contactId =
+                        widget.contacts[route.fromParticipantId ??
+                            route.toParticipantId];
+                    final direction = route.userReceives
+                        ? AppConstants.typeLend
+                        : AppConstants.typeBorrow;
+                    return contactId == effect.contactId &&
+                        direction == effect.direction;
+                  }).toList();
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: DropdownButtonFormField<int>(
+                      initialValue: _assignments[effect.id],
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText:
+                            '${effect.contactName} • ${CurrencyFormatter.format(effect.amountPaise / 100)}',
+                      ),
+                      items: candidates
+                          .map(
+                            (route) => DropdownMenuItem<int>(
+                              value: route.routeOrder,
+                              child: Text(
+                                _routeName(route),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: _isSaving
+                          ? null
+                          : (value) => setState(() {
+                              _assignments[effect.id] = value;
+                              _errorMessage = null;
+                            }),
+                    ),
+                  );
+                }),
+                const SizedBox(height: 8),
+                const Text(
+                  'Add actual payments made outside contact settlements. '
+                  'Old participant paid markers are unverified.',
+                ),
+                ...widget.routes.map(
+                  (route) => Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: TextField(
+                      controller: _manualControllers[route.routeOrder],
+                      enabled: !_isSaving,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      onChanged: (_) => setState(() => _errorMessage = null),
+                      decoration: InputDecoration(
+                        labelText: _routeName(route),
+                        prefixText: '₹ ',
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _noteController,
+                  enabled: !_isSaving,
+                  maxLines: 2,
+                  onChanged: (_) => setState(() => _errorMessage = null),
+                  decoration: const InputDecoration(
+                    labelText: 'How were these payments verified?',
+                  ),
+                ),
+                CheckboxListTile(
+                  value: _acknowledgeCorrection,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'I confirm any change to the previously '
+                    'unverified contact balances.',
+                  ),
+                  onChanged: _isSaving
+                      ? null
+                      : (value) => setState(() {
+                          _acknowledgeCorrection = value ?? false;
+                          _errorMessage = null;
+                        }),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _isSaving
+                ? null
+                : () => Navigator.of(context).pop(false),
+            child: Text(AppLocalizations.of(context)!.cancel),
+          ),
+          FilledButton(
+            onPressed: _isSaving ? null : _submit,
+            child: _isSaving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Text('Complete review'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ObligationPaymentDialog extends StatefulWidget {
+  final SplitObligationModel obligation;
+  final String from;
+  final String to;
+  final SplitRepository repository;
+
+  const _ObligationPaymentDialog({
+    required this.obligation,
+    required this.from,
+    required this.to,
+    required this.repository,
+  });
+
+  @override
+  State<_ObligationPaymentDialog> createState() =>
+      _ObligationPaymentDialogState();
+}
+
+class _ObligationPaymentDialogState extends State<_ObligationPaymentDialog> {
+  final TextEditingController _amountController = TextEditingController();
+  bool _isPartialSettle = false;
+  bool _isSaving = false;
+  String? _errorMessage;
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    super.dispose();
+  }
+
+  int? _parsePaise(String raw) {
+    final value = raw.trim();
+    if (!RegExp(r'^\d+(?:\.\d{1,2})?$').hasMatch(value)) return null;
+    final parts = value.split('.');
+    final paise =
+        '${parts.first}${parts.length == 1 ? '00' : parts.last.padRight(2, '0')}';
+    return int.tryParse(paise);
+  }
+
+  String _messageFor(Object error) {
+    final message = error
+        .toString()
+        .replaceFirst('Bad state: ', '')
+        .replaceFirst('Invalid argument(s): ', '')
+        .replaceFirst('Exception: ', '');
+    if (message.contains('payment changed')) {
+      return AppLocalizations.of(context)!.settlementBalancesChanged;
+    }
+    return message;
+  }
+
+  Future<void> _submit() async {
+    if (_isSaving) return;
+    final amountPaise = _isPartialSettle
+        ? _parsePaise(_amountController.text)
+        : widget.obligation.remainingPaise;
+    if (amountPaise == null ||
+        amountPaise <= 0 ||
+        amountPaise > widget.obligation.remainingPaise) {
+      setState(
+        () => _errorMessage = AppLocalizations.of(
+          context,
+        )!.partialPaymentAmountInvalid,
+      );
+      return;
+    }
+
+    setState(() {
+      _isSaving = true;
+      _errorMessage = null;
+    });
+    try {
+      await widget.repository.recordObligationPayment(
+        widget.obligation.id!,
+        amountPaise,
+        expectedRemainingPaise: widget.obligation.remainingPaise,
+      );
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _errorMessage = _messageFor(error);
+      });
+    }
+  }
+
+  @override
+  @override
+  Widget build(BuildContext context) {
+    final tr = AppLocalizations.of(context)!;
+    final theme = Theme.of(context);
+    final textTheme = theme.textTheme;
+    final colorScheme = theme.colorScheme;
+    final amount = CurrencyFormatter.format(
+      widget.obligation.remainingPaise / 100,
+    );
+
+    return PopScope(
+      canPop: !_isSaving,
+      child: AlertDialog(
+        titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
+        contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+        actionsPadding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        title: Row(
+          children: [
+            Icon(Icons.payments_outlined, color: colorScheme.primary),
+            const SizedBox(width: 10),
+            Expanded(child: Text(tr.settleObligation)),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Summary block: route + remaining
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${widget.from} → ${widget.to}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Text(
+                          '${tr.remaining}:',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          amount,
+                          style: textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              SettlementModeSelector(
+                isPartial: _isPartialSettle,
+                activeColor: colorScheme.primary,
+                inactiveColor: colorScheme.onSurfaceVariant,
+                onChanged: (isPartial) {
+                  setState(() {
+                    _isPartialSettle = isPartial;
+                    _errorMessage = null;
+                    if (!isPartial) _amountController.clear();
+                  });
+                },
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                alignment: Alignment.topCenter,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: _isPartialSettle
+                      ? TextField(
+                          controller: _amountController,
+                          enabled: !_isSaving,
+                          autofocus: true,
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (_) => _submit(),
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          onChanged: (_) =>
+                              setState(() => _errorMessage = null),
+                          decoration: InputDecoration(
+                            labelText: tr.amountPaid,
+                            prefixText: '₹ ',
+                          ),
+                        )
+                      : Text(
+                          tr.confirmFullTransfer(amount),
+                          style: textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                ),
+              ),
+              if (_errorMessage != null) ...[
+                const SizedBox(height: 10),
+                Semantics(
+                  liveRegion: true,
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colorScheme.errorContainer,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.error_outline,
+                          size: 18,
+                          color: colorScheme.onErrorContainer,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _errorMessage!,
+                            style: textTheme.bodySmall?.copyWith(
+                              color: colorScheme.onErrorContainer,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _isSaving
+                ? null
+                : () => Navigator.of(context).pop(false),
+            child: Text(tr.cancel),
+          ),
+          FilledButton(
+            onPressed: _isSaving ? null : _submit,
+            child: _isSaving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Text(
+                    _isPartialSettle
+                        ? tr.recordPayment
+                        : tr.settleRouteAmount(amount),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DirectedBulkSettlementDialog extends StatefulWidget {
+  final int splitId;
+  final SplitRepository repository;
+  final Map<int, int> expectedRemainingPaiseByObligation;
+  final List<String> transferLabels;
+
+  const _DirectedBulkSettlementDialog({
+    required this.splitId,
+    required this.repository,
+    required this.expectedRemainingPaiseByObligation,
+    required this.transferLabels,
+  });
+
+  @override
+  State<_DirectedBulkSettlementDialog> createState() =>
+      _DirectedBulkSettlementDialogState();
+}
+
+class _DirectedBulkSettlementDialogState
+    extends State<_DirectedBulkSettlementDialog> {
+  bool _isSaving = false;
+  String? _errorMessage;
+
+  String _messageFor(Object error) {
+    final message = error
+        .toString()
+        .replaceFirst('Bad state: ', '')
+        .replaceFirst('Exception: ', '');
+    if (message.contains('remaining transfers changed')) {
+      return AppLocalizations.of(context)!.settlementBalancesChanged;
+    }
+    return message;
+  }
+
+  Future<void> _submit() async {
+    if (_isSaving) return;
+    setState(() {
+      _isSaving = true;
+      _errorMessage = null;
+    });
+    try {
+      await widget.repository.settleSplit(
+        widget.splitId,
+        expectedRemainingPaiseByObligation:
+            widget.expectedRemainingPaiseByObligation,
+      );
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _errorMessage = _messageFor(error);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tr = AppLocalizations.of(context)!;
+    final colorScheme = Theme.of(context).colorScheme;
+    return PopScope(
+      canPop: !_isSaving,
+      child: AlertDialog(
+        title: Text(tr.settleAllRemainingTransfers),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ...widget.transferLabels.map(
+                (label) => Padding(
+                  padding: const EdgeInsets.only(bottom: 5),
+                  child: Text(label),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(tr.confirmAllTransfersActuallyPaid),
+              if (_errorMessage != null) ...[
+                const SizedBox(height: 10),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    _errorMessage!,
+                    style: TextStyle(color: colorScheme.error),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _isSaving
+                ? null
+                : () => Navigator.of(context).pop(false),
+            child: Text(tr.cancel),
+          ),
+          FilledButton(
+            onPressed: _isSaving ? null : _submit,
+            child: _isSaving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Text(tr.confirm),
+          ),
+        ],
       ),
     );
   }

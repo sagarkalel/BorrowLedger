@@ -1054,6 +1054,43 @@ class AppLocalizationsEn extends AppLocalizations {
   String get reviewAndSettleSplit => 'Review & Settle Group Expense';
 
   @override
+  String get settleObligation => 'Settle';
+
+  @override
+  String settleRouteAmount(String amount) {
+    return 'Settle $amount';
+  }
+
+  @override
+  String get recordPartialPayment => 'Record partial payment';
+
+  @override
+  String get recordPayment => 'Record payment';
+
+  @override
+  String get settleAllRemainingTransfers => 'Settle all remaining transfers';
+
+  @override
+  String get confirmTransfer => 'Confirm transfer';
+
+  @override
+  String confirmFullTransfer(String amount) {
+    return 'Record $amount as paid in full for this transfer?';
+  }
+
+  @override
+  String get confirmAllTransfersActuallyPaid =>
+      'This records every listed transfer as paid. Confirm only if each transfer has actually been settled.';
+
+  @override
+  String get settlementBalancesChanged =>
+      'The remaining transfers changed. Refresh the expense and review them again.';
+
+  @override
+  String get partialPaymentAmountInvalid =>
+      'Enter an amount greater than zero and no greater than the remaining amount.';
+
+  @override
   String get notPaidYet => 'Not Paid Yet';
 
   @override
