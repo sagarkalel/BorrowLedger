@@ -1,6 +1,8 @@
 import 'package:borrow_ledger/core/constants/app_functions.dart';
 import 'package:borrow_ledger/core/utils/currency_formatter.dart';
 import 'package:borrow_ledger/data/models/expense_model.dart';
+import 'package:borrow_ledger/core/services/receipt_attachment_service.dart';
+import 'package:borrow_ledger/data/models/receipt_attachment_model.dart';
 import 'package:borrow_ledger/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -13,6 +15,7 @@ import '../widgets/app_date_field.dart';
 import '../widgets/app_dropdown_field.dart';
 import '../widgets/app_list_avatar.dart';
 import '../widgets/custom_text_field.dart';
+import '../widgets/receipt_attachment_editor.dart';
 
 class AddExpenseScreen extends StatefulWidget {
   final ExpenseModel? expense; // For editing
@@ -30,6 +33,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
 
   DateTime _selectedDate = DateTime.now();
   String? _selectedCategory;
+  ReceiptAttachmentModel? _existingReceipt;
+  ReceiptAttachmentDraft? _receiptDraft;
+  bool _removeExistingReceipt = false;
+  bool _saving = false;
 
   @override
   void initState() {
@@ -41,7 +48,17 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       _descriptionController.text = widget.expense!.description ?? '';
       _selectedDate = widget.expense!.date;
       _selectedCategory = widget.expense!.category;
+      _loadExistingReceipt();
     }
+  }
+
+  Future<void> _loadExistingReceipt() async {
+    final id = widget.expense?.id;
+    if (id == null) return;
+    final attachment = await ReceiptAttachmentService.instance.getForExpense(
+      id,
+    );
+    if (mounted) setState(() => _existingReceipt = attachment);
   }
 
   @override
@@ -62,7 +79,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       bottomNavigationBar: SafeArea(
         minimum: const EdgeInsets.fromLTRB(12, 8, 12, 12),
         child: FilledButton(
-          onPressed: _saveExpense,
+          onPressed: _saving ? null : _saveExpense,
           child: Text(isEditing ? tr.updateExpense : tr.saveExpense),
         ),
       ),
@@ -210,6 +227,18 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                 ),
               ),
               const SizedBox(height: 10),
+              ReceiptAttachmentEditor(
+                existing: _existingReceipt,
+                draft: _receiptDraft,
+                removeExisting: _removeExistingReceipt,
+                onDraftChanged: (draft) =>
+                    setState(() => _receiptDraft = draft),
+                onRemoveExisting: () =>
+                    setState(() => _removeExistingReceipt = true),
+                onUndoRemoveExisting: () =>
+                    setState(() => _removeExistingReceipt = false),
+              ),
+              const SizedBox(height: 10),
             ],
           ),
         ),
@@ -320,8 +349,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     }
   }
 
-  void _saveExpense() {
-    if (_formKey.currentState!.validate()) {
+  Future<void> _saveExpense() async {
+    if (_formKey.currentState!.validate() && !_saving) {
+      setState(() => _saving = true);
       final expense = ExpenseModel(
         id: widget.expense?.id,
         amount: double.parse(_amountController.text),
@@ -332,12 +362,44 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         date: _selectedDate,
       );
 
-      if (widget.expense == null) {
-        context.read<ExpenseCubit>().createExpense(expense);
-      } else {
-        context.read<ExpenseCubit>().updateExpense(expense);
+      final cubit = context.read<ExpenseCubit>();
+      final id = widget.expense == null
+          ? await cubit.createExpense(expense)
+          : await cubit.updateExpense(expense);
+      if (!mounted) return;
+      if (id == null) {
+        setState(() => _saving = false);
+        showFailureSnackbar(
+          context,
+          cubit.state.error ?? 'Could not save expense.',
+        );
+        return;
       }
 
+      var receiptFailed = false;
+      try {
+        if (_receiptDraft != null) {
+          await ReceiptAttachmentService.instance.saveForOwner(
+            type: ReceiptAttachmentOwnerType.expense,
+            ownerId: id,
+            draft: _receiptDraft!,
+          );
+        } else if (_removeExistingReceipt) {
+          await ReceiptAttachmentService.instance.removeForOwner(
+            ReceiptAttachmentOwnerType.expense,
+            id,
+          );
+        }
+      } catch (_) {
+        receiptFailed = true;
+      }
+      if (!mounted) return;
+      if (receiptFailed) {
+        showFailureSnackbar(
+          context,
+          AppLocalizations.of(context)!.receiptAttachmentFailed,
+        );
+      }
       Navigator.pop(context);
     }
   }

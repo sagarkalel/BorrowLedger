@@ -430,6 +430,15 @@ The Splits tab supports search and pending/settled status filtering, summary car
 
 The Expenses tab supports total spending, summary cards, category filtering, search, date/month trend data, expense details, edit, delete, and infinite loading.
 
+Receipt attachments are optional and limited to one file per parent record:
+personal expense, eligible direct/shared contact transaction, or whole group
+expense. Supported sources are camera capture, gallery image, and PDF picker;
+files are capped at 5 MB and stored under app-private Application Support.
+Settlement/source-generated transactions and per-bill group rows do not have
+attachments. Generated invoice/statement exports omit receipts; a receipt has
+its own explicit preview/share action. Receipts are included in password-
+encrypted app backups, not automatic Android or iOS device backups.
+
 ## 11. Settings and data management
 
 The settings drawer currently provides:
@@ -444,9 +453,9 @@ The settings drawer currently provides:
 - Clear all data.
 - App information.
 
-Backup/restore includes contacts, transactions, expenses, split expenses, split participants, split bills, suggestion tables, user profile data, and settlement data. Backup format/version handling includes compatibility logic for older backups and older split data without bill rows.
+Backup/restore includes contacts, transactions, expenses, split expenses, split participants, split bills, receipt attachments, suggestion tables, user profile data, and settlement data. Backup format 5 streams the encrypted archive and receipt files, stages receipt files before database replacement, and remains compatible with older backups and older split data without bill rows.
 
-All data is local. Clearing data deletes all main records, suggestions, split data, and settlement data from SQLite and clears stored avatars through the settings flow.
+All data is local. Clearing data deletes all main records, suggestions, split data, and settlement data from SQLite and clears stored avatars and receipt files through the settings flow.
 
 ## 12. Localization and naming notes
 

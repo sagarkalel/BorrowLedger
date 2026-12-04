@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:borrow_ledger/core/constants/app_constants.dart';
 import 'package:borrow_ledger/core/utils/split_obligation_calculator.dart';
+import 'package:borrow_ledger/core/utils/statement_export_activity.dart';
 import 'package:borrow_ledger/data/database/database_helper.dart';
 import 'package:borrow_ledger/data/models/split_model.dart';
 import 'package:borrow_ledger/data/models/transaction_model.dart';
@@ -79,6 +80,62 @@ void main() {
   tearDown(() async {
     await DatabaseHelper().closeForTesting();
     await directory.delete(recursive: true);
+  });
+
+  test('ledger export excludes participation from financial totals', () async {
+    final start = DateTime(2026, 11, 5);
+    final end = DateTime.now().add(const Duration(days: 1));
+    final obligation = (await splits.getSplitById(
+      splitId,
+    ))!.obligations!.singleWhere((item) => item.fromParticipantId == null);
+    await splits.recordObligationPayment(obligation.id!, 1000);
+
+    final snapshot = await transactions.getLedgerStatementSnapshot(start, end);
+    final activities = snapshot.activities;
+    final participation = activities
+        .where((item) => item.transaction != null)
+        .map((item) => item.transaction!)
+        .where(StatementExportActivity.isGroupParticipation)
+        .toList();
+    expect(participation, isNotEmpty);
+    expect(participation.every((item) => !item.isSettlement), isTrue);
+
+    final opening = snapshot.openingBalance;
+    final closing = await transactions.getLedgerOpeningBalanceBefore(
+      end.add(const Duration(milliseconds: 1)),
+    );
+    final periodNet =
+        (StatementExportActivity.sumByTypePaise(
+              activities,
+              AppConstants.typeLend,
+            ) -
+            StatementExportActivity.sumByTypePaise(
+              activities,
+              AppConstants.typeBorrow,
+            )) /
+        100;
+    expect(opening + periodNet, closing);
+
+    final contactSnapshot = await transactions.getContactStatementSnapshot(
+      aadarshId,
+      start,
+      end,
+    );
+    final contactClosing = await transactions.getContactOpeningBalanceBefore(
+      aadarshId,
+      end.add(const Duration(milliseconds: 1)),
+    );
+    final contactNet =
+        (StatementExportActivity.sumByTypePaise(
+              contactSnapshot.activities,
+              AppConstants.typeLend,
+            ) -
+            StatementExportActivity.sumByTypePaise(
+              contactSnapshot.activities,
+              AppConstants.typeBorrow,
+            )) /
+        100;
+    expect(contactSnapshot.openingBalance + contactNet, contactClosing);
   });
 
   test(

@@ -5,6 +5,7 @@ import 'package:borrow_ledger/core/constants/app_constants.dart';
 import 'package:borrow_ledger/core/utils/transaction_sort_option.dart';
 import 'package:borrow_ledger/data/models/contact_activity_item.dart';
 import 'package:borrow_ledger/data/models/transaction_model.dart';
+import 'package:borrow_ledger/core/services/receipt_attachment_service.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../core/utils/app_loading_delay.dart';
@@ -826,32 +827,41 @@ class BorrowLendCubit extends Cubit<BorrowLendState> {
   ======================== */
 
   /// Create a new transaction
-  Future<void> createTransaction(TransactionModel transaction) async {
+  Future<int?> createTransaction(TransactionModel transaction) async {
     log(
       'BorrowLendCubit: Creating ${transaction.category} transaction - ${transaction.type}',
     );
     try {
-      await _transactionRepository.createTransaction(transaction);
+      final id = await _transactionRepository.createTransaction(transaction);
       log('BorrowLendCubit: Transaction created successfully');
       emit(state.copyWith(successMessage: 'Transaction created successfully'));
       await loadAllData();
+      return id;
     } catch (e) {
       log('BorrowLendCubit: Error creating transaction - $e');
       emit(state.copyWith(error: 'Failed to create transaction: $e'));
+      return null;
     }
   }
 
   /// Update an existing transaction
-  Future<void> updateTransaction(TransactionModel transaction) async {
+  Future<int?> updateTransaction(TransactionModel transaction) async {
     log('BorrowLendCubit: Updating transaction ID: ${transaction.id}');
     try {
-      await _transactionRepository.updateTransaction(transaction);
+      final affectedRows = await _transactionRepository.updateTransaction(
+        transaction,
+      );
+      if (affectedRows == 0 || transaction.id == null) {
+        throw StateError('Transaction no longer exists.');
+      }
       log('BorrowLendCubit: Transaction updated successfully');
       emit(state.copyWith(successMessage: 'Transaction updated successfully'));
       await loadAllData();
+      return transaction.id;
     } catch (e) {
       log('BorrowLendCubit: Error updating transaction - $e');
       emit(state.copyWith(error: 'Failed to update transaction: $e'));
+      return null;
     }
   }
 
@@ -860,6 +870,11 @@ class BorrowLendCubit extends Cubit<BorrowLendState> {
     log('BorrowLendCubit: Deleting transaction ID: $txnId');
     try {
       await _transactionRepository.deleteTransaction(txnId);
+      try {
+        await ReceiptAttachmentService.instance.cleanupOrphanedFiles();
+      } catch (error) {
+        log('Receipt cleanup after transaction deletion failed: $error');
+      }
       log('BorrowLendCubit: Transaction deleted successfully');
       emit(state.copyWith(successMessage: 'Transaction deleted successfully'));
       await loadAllData();

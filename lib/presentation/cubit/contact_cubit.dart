@@ -1,5 +1,6 @@
 import 'dart:developer';
 
+import 'package:borrow_ledger/core/services/receipt_attachment_service.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../data/models/contact_model.dart';
@@ -238,6 +239,11 @@ class ContactCubit extends Cubit<ContactState> {
     log('ContactCubit: Deleting contact ID: $id');
     try {
       await _repository.deleteContact(id);
+      try {
+        await ReceiptAttachmentService.instance.cleanupOrphanedFiles();
+      } catch (error) {
+        log('Receipt cleanup after contact deletion failed: $error');
+      }
       log('ContactCubit: Contact deleted successfully');
       emit(state.copyWith(successMessage: 'Contact deleted successfully'));
       await loadContacts();

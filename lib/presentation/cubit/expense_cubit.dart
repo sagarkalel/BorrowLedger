@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:developer';
 
 import 'package:borrow_ledger/data/models/expense_model.dart';
+import 'package:borrow_ledger/core/services/receipt_attachment_service.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../core/utils/app_loading_delay.dart';
@@ -197,33 +198,49 @@ class ExpenseCubit extends Cubit<ExpenseState> {
     );
   }
 
-  Future<void> createExpense(ExpenseModel expense) async {
+  Future<int?> createExpense(ExpenseModel expense) async {
     try {
-      await _repository.createExpense(expense);
+      final id = await _repository.createExpense(expense);
       emit(state.copyWith(successMessage: 'Expense added successfully'));
       await loadExpenses();
+      return id;
     } catch (e) {
       emit(state.copyWith(error: 'Failed to create expense: $e'));
+      return null;
     }
   }
 
-  Future<void> updateExpense(ExpenseModel expense) async {
+  Future<int?> updateExpense(ExpenseModel expense) async {
     try {
-      await _repository.updateExpense(expense);
+      final affectedRows = await _repository.updateExpense(expense);
+      if (affectedRows == 0 || expense.id == null) {
+        throw StateError('Expense no longer exists.');
+      }
       emit(state.copyWith(successMessage: 'Expense updated successfully'));
       await loadExpenses();
+      return expense.id;
     } catch (e) {
       emit(state.copyWith(error: 'Failed to update expense: $e'));
+      return null;
     }
   }
 
   Future<void> deleteExpense(int id) async {
     try {
       await _repository.deleteExpense(id);
+      await _cleanupReceiptFiles();
       emit(state.copyWith(successMessage: 'Expense deleted successfully'));
       await loadExpenses();
     } catch (e) {
       emit(state.copyWith(error: 'Failed to delete expense: $e'));
+    }
+  }
+
+  Future<void> _cleanupReceiptFiles() async {
+    try {
+      await ReceiptAttachmentService.instance.cleanupOrphanedFiles();
+    } catch (error) {
+      log('Receipt cleanup after expense deletion failed: $error');
     }
   }
 

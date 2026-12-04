@@ -1316,6 +1316,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get splitAmong => 'Split among';
 
   @override
+  String get shareDetailsNotRecorded => 'Share details not recorded';
+
+  @override
   String sharingPeople(Object names) {
     return 'Sharing: $names';
   }
@@ -1404,6 +1407,71 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get billsTotal => 'Bills total';
+
+  @override
+  String get billSummary => 'Bill summary';
+
+  @override
+  String get itemsSubtotal => 'Items subtotal';
+
+  @override
+  String get addDiscount => 'Add discount';
+
+  @override
+  String get apply => 'Apply';
+
+  @override
+  String get selectPayer => 'Select payer';
+
+  @override
+  String get addGst => 'Add GST';
+
+  @override
+  String get removeDiscount => 'Remove discount';
+
+  @override
+  String get removeGst => 'Remove GST';
+
+  @override
+  String get receiptAdjustments => 'Receipt adjustments';
+
+  @override
+  String get receiptAdjustmentsHelp =>
+      'Discount is shared based on each person\'s original items. GST is shared based on their amount after discount.';
+
+  @override
+  String get receiptItems => 'Items';
+
+  @override
+  String get shareCalculationTitle => 'Share calculation';
+
+  @override
+  String get finalShare => 'Final share';
+
+  @override
+  String get exportPeopleAndShares => 'People & shares';
+
+  @override
+  String get seeHowSharesCalculated => 'See how shares were calculated';
+
+  @override
+  String get hideShareCalculation => 'Hide share calculation';
+
+  @override
+  String get discountAmount => 'Discount';
+
+  @override
+  String get discountPercent => 'Discount %';
+
+  @override
+  String get gstAmount => 'GST amount';
+
+  @override
+  String get checkoutPayer => 'Paid at checkout by';
+
+  @override
+  String get oldGstBillReminder =>
+      'If GST is already listed as a bill, remove that bill before entering GST here.';
 
   @override
   String paidTotalExceedsBills(Object amount) {
@@ -2027,12 +2095,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get contactReferences => 'Contact references and photos';
 
   @override
+  String get receiptFilesInBackup => 'Receipt attachments';
+
+  @override
   String get canShareBackupFile =>
       'You can share the backup file or save it for later import';
 
   @override
   String get backupSecurityWarning =>
-      'This backup contains sensitive financial records, contacts, UPI IDs, and photos. It will be encrypted with a password you enter. The password is required to restore it and cannot be recovered by HisaabMate.';
+      'This backup contains sensitive records, receipt files, contacts, UPI IDs, and photos. It will be encrypted with a password you enter. The password is required to restore it and cannot be recovered by HisaabMate.';
 
   @override
   String get backupPasswordTitle => 'Protect your backup';
@@ -2301,7 +2372,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get howBackupWorks => 'How Backup Works';
 
   @override
-  String get createsJsonFile => 'Creates an encrypted backup file containing:';
+  String get createsJsonFile =>
+      'Creates an encrypted backup archive containing:';
 
   @override
   String get fileSavedLocally =>
@@ -2341,7 +2413,74 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get backupFilesInJson =>
-      'New backups encrypt your records, contact details, UPI IDs, and saved contact photos with your password. HisaabMate cannot recover a forgotten password; sharing the file gives the receiving destination access to the encrypted file.';
+      'New backups encrypt your records, receipt attachments, contact details, UPI IDs, and saved contact photos with your password. Receipt files are included in this encrypted export, not automatic device backups. HisaabMate cannot recover a forgotten password.';
+
+  @override
+  String get receiptAttachment => 'Receipt attachment';
+
+  @override
+  String get receiptOptional => 'Receipt (Optional)';
+
+  @override
+  String get receiptOptionalSizeLimit => 'Optional · up to 5 MB';
+
+  @override
+  String get undoReceiptRemoval => 'Undo';
+
+  @override
+  String get addReceipt => 'Add receipt';
+
+  @override
+  String get replaceReceipt => 'Replace receipt';
+
+  @override
+  String get removeReceipt => 'Remove receipt';
+
+  @override
+  String get takeReceiptPhoto => 'Take receipt photo';
+
+  @override
+  String get chooseReceiptImage => 'Choose image';
+
+  @override
+  String get chooseReceiptPdf => 'Choose PDF';
+
+  @override
+  String get viewReceipt => 'View receipt';
+
+  @override
+  String get receiptWillBeRemoved => 'Receipt will be removed when you save';
+
+  @override
+  String get receiptUnavailable =>
+      'This receipt is not available on this device. Restore it from an encrypted HisaabMate backup or add it again.';
+
+  @override
+  String get receiptFileTooLarge => 'Receipt files must be 5 MB or smaller.';
+
+  @override
+  String get receiptImageTooLarge =>
+      'This image could not be reduced to 5 MB while keeping it readable. Try another photo.';
+
+  @override
+  String get receiptInvalidFile =>
+      'This receipt file is invalid or unsupported.';
+
+  @override
+  String get receiptPreviewFailed =>
+      'This receipt could not be opened. It may be damaged or password-protected.';
+
+  @override
+  String get receiptAttachmentFailed =>
+      'The record was saved, but its receipt could not be attached. You can add it from the record details.';
+
+  @override
+  String get receiptExportFailed =>
+      'The receipt backup could not be prepared. Check available device storage and try again.';
+
+  @override
+  String get receiptBackupIssue =>
+      'A receipt file is missing or invalid. Check the attachment and try again.';
 
   @override
   String get changePhoto => 'Change photo';
@@ -2389,11 +2528,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get termsOfServiceContent =>
-      'HisaabMate helps you record personal financial information. It does not provide financial, legal, or tax advice and does not process payments. You are responsible for verifying your records and decisions.';
+      'HisaabMate helps you record personal financial information. It does not provide financial, legal, or tax advice, process payments, or verify receipt files. You are responsible for checking your records and sharing receipts carefully.';
 
   @override
   String get privacyPolicyContent =>
-      'HisaabMate stores your ledger records, expenses, contact details, UPI IDs, and profile photos locally on your device. We do not collect or transmit this data to our servers. If you export or share a backup, the receiving app or person may access it. See the full privacy policy for details.';
+      'HisaabMate stores your ledger records, expenses, receipt attachments, contact details, UPI IDs, and profile photos locally on your device. Receipt files are excluded from automatic device backups and are included in password-encrypted app exports. We do not send them to our servers. See the full privacy policy for details.';
 
   @override
   String get developedBy => 'Developed By: Sagar Haridas Kalel';
@@ -3065,4 +3204,26 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get marathi => 'मराठी';
+
+  @override
+  String get groupParticipation => 'Group participation';
+
+  @override
+  String get groupPayment => 'Group payment';
+
+  @override
+  String get noPaymentNeeded => 'No payment needed';
+
+  @override
+  String get paymentMethodReport => 'Method';
+
+  @override
+  String get manualPaymentReport => 'Manual';
+
+  @override
+  String get paymentReferenceReport => 'Reference';
+
+  @override
+  String get groupHistoryBalanceNote =>
+      'Group participation and payment rows show history. Current group balances already include them, so they are not added to these totals.';
 }

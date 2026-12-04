@@ -52,6 +52,7 @@ dependencies:
   flutter_contacts: ^2.3.1
   share_plus: ^12.0.2
   pdf: ^3.12.0
+  pdfx: ^2.11.1
   auto_size_text: ^3.0.0
   fluttertoast: ^10.0.0
   url_launcher: ^6.3.2
@@ -59,6 +60,7 @@ dependencies:
   sqflite: ^2.4.3
   path: ^1.9.1
   intl: ^0.20.2
+  characters: ^1.4.0
   dropdown_button2: ^3.1.0
   hugeicons: ^1.2.0
 
@@ -66,6 +68,7 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   sqflite_common_ffi: ^2.3.6
+  share_plus_platform_interface: ^6.1.0
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is
@@ -94,6 +97,18 @@ flutter:
   assets:
     - assets/images/
     - assets/fonts/NotoSansDevanagari-Regular.ttf
+    - assets/fonts/Roboto-Regular.ttf
+    - assets/fonts/Roboto-Medium.ttf
+    - assets/fonts/Roboto-LICENSE.txt
+  fonts:
+    - family: ExportLatin
+      fonts:
+        - asset: assets/fonts/Roboto-Regular.ttf
+        - asset: assets/fonts/Roboto-Medium.ttf
+          weight: 700
+    - family: ExportDevanagari
+      fonts:
+        - asset: assets/fonts/NotoSansDevanagari-Regular.ttf
   #   - images/a_dot_ham.jpeg
 
   # An image asset can refer to one or more resolution-specific "variants", see

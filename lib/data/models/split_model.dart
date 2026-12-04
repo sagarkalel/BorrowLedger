@@ -3,6 +3,8 @@ class SplitExpenseModel {
   static const perBillAllocation = 'per_bill';
   static const edgeLedgerSettlement = 'edge_ledger';
   static const reviewRequiredSettlement = 'review_required';
+  static const discountAmount = 'amount';
+  static const discountPercent = 'percent';
   final int? id;
   final String title;
   final double totalAmount;
@@ -14,6 +16,15 @@ class SplitExpenseModel {
   final String settlementMode;
   final String settlementRouteMode;
   final int? settlementMediatorContactId;
+  final String discountMode;
+
+  /// Paise for an amount, basis points (hundredths of a percent) for a rate.
+  final int discountInput;
+  final int discountAmountPaise;
+
+  /// Null identifies the current user.
+  final int? checkoutPayerContactId;
+  final bool checkoutPayerChosen;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -34,6 +45,11 @@ class SplitExpenseModel {
     this.settlementMode = edgeLedgerSettlement,
     this.settlementRouteMode = 'optimized',
     this.settlementMediatorContactId,
+    this.discountMode = discountAmount,
+    this.discountInput = 0,
+    this.discountAmountPaise = 0,
+    this.checkoutPayerContactId,
+    this.checkoutPayerChosen = false,
     DateTime? createdAt,
     DateTime? updatedAt,
     this.participants,
@@ -55,6 +71,11 @@ class SplitExpenseModel {
       'settlement_mode': settlementMode,
       'settlement_route_mode': settlementRouteMode,
       'settlement_mediator_contact_id': settlementMediatorContactId,
+      'discount_mode': discountMode,
+      'discount_input': discountInput,
+      'discount_amount_paise': discountAmountPaise,
+      'checkout_payer_contact_id': checkoutPayerContactId,
+      'checkout_payer_chosen': checkoutPayerChosen ? 1 : 0,
       'created_at': createdAt.toIso8601String(),
       'updated_at': updatedAt.toIso8601String(),
     };
@@ -76,6 +97,12 @@ class SplitExpenseModel {
           map['settlement_route_mode'] as String? ?? 'optimized',
       settlementMediatorContactId:
           map['settlement_mediator_contact_id'] as int?,
+      discountMode: map['discount_mode'] as String? ?? discountAmount,
+      discountInput: (map['discount_input'] as num?)?.toInt() ?? 0,
+      discountAmountPaise: (map['discount_amount_paise'] as num?)?.toInt() ?? 0,
+      checkoutPayerContactId: map['checkout_payer_contact_id'] as int?,
+      checkoutPayerChosen:
+          ((map['checkout_payer_chosen'] as num?)?.toInt() ?? 0) == 1,
       createdAt: DateTime.parse(map['created_at'] as String),
       updatedAt: DateTime.parse(map['updated_at'] as String),
     );
@@ -94,6 +121,12 @@ class SplitExpenseModel {
     String? settlementRouteMode,
     int? settlementMediatorContactId,
     bool clearSettlementMediatorContactId = false,
+    String? discountMode,
+    int? discountInput,
+    int? discountAmountPaise,
+    int? checkoutPayerContactId,
+    bool clearCheckoutPayerContactId = false,
+    bool? checkoutPayerChosen,
     DateTime? createdAt,
     DateTime? updatedAt,
     List<SplitParticipantModel>? participants,
@@ -114,6 +147,13 @@ class SplitExpenseModel {
       settlementMediatorContactId: clearSettlementMediatorContactId
           ? null
           : (settlementMediatorContactId ?? this.settlementMediatorContactId),
+      discountMode: discountMode ?? this.discountMode,
+      discountInput: discountInput ?? this.discountInput,
+      discountAmountPaise: discountAmountPaise ?? this.discountAmountPaise,
+      checkoutPayerContactId: clearCheckoutPayerContactId
+          ? null
+          : (checkoutPayerContactId ?? this.checkoutPayerContactId),
+      checkoutPayerChosen: checkoutPayerChosen ?? this.checkoutPayerChosen,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       participants: participants ?? this.participants,
@@ -124,9 +164,12 @@ class SplitExpenseModel {
 }
 
 class SplitBillModel {
+  static const itemKind = 'item';
+  static const gstKind = 'gst';
   final int? id;
   final int splitId;
   final String title;
+  final String kind;
   final double amount;
   final bool paidByUser;
   final int? paidByContactId;
@@ -146,6 +189,7 @@ class SplitBillModel {
     this.id,
     required this.splitId,
     required this.title,
+    this.kind = itemKind,
     required this.amount,
     required this.paidByUser,
     this.paidByContactId,
@@ -166,6 +210,7 @@ class SplitBillModel {
       'id': id,
       'split_id': splitId,
       'title': title,
+      'kind': kind,
       'amount': amount,
       'paid_by_user': paidByUser ? 1 : 0,
       'paid_by_contact_id': paidByContactId,
@@ -183,6 +228,7 @@ class SplitBillModel {
       id: map['id'] as int?,
       splitId: map['split_id'] as int,
       title: map['title'] as String,
+      kind: map['kind'] as String? ?? itemKind,
       amount: (map['amount'] as num).toDouble(),
       paidByUser: ((map['paid_by_user'] as num?)?.toInt() ?? 0) == 1,
       paidByContactId: map['paid_by_contact_id'] as int?,
@@ -202,6 +248,7 @@ class SplitBillModel {
     int? id,
     int? splitId,
     String? title,
+    String? kind,
     double? amount,
     bool? paidByUser,
     int? paidByContactId,
@@ -220,6 +267,7 @@ class SplitBillModel {
       id: id ?? this.id,
       splitId: splitId ?? this.splitId,
       title: title ?? this.title,
+      kind: kind ?? this.kind,
       amount: amount ?? this.amount,
       paidByUser: paidByUser ?? this.paidByUser,
       paidByContactId: clearPaidByContactId

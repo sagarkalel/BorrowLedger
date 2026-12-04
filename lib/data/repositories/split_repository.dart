@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:borrow_ledger/core/constants/app_constants.dart';
 import 'package:borrow_ledger/core/utils/split_bill_allocation.dart';
+import 'package:borrow_ledger/core/utils/split_receipt_allocation.dart';
 import 'package:borrow_ledger/core/utils/split_obligation_calculator.dart';
 import 'package:borrow_ledger/core/utils/split_settlement_calculator.dart';
 import 'package:borrow_ledger/data/models/split_model.dart';
@@ -51,6 +52,7 @@ class SplitRepository {
         'Per-bill expenses require participants and bill shares.',
       );
     }
+    _assertLegacyNoAdjustments(split, split.bills);
     return _dbHelper.transaction((txn) async {
       final splitToSave = _splitWithTotalsFromBills(split, split.bills);
       final splitId = await txn.insert('split_expenses', splitToSave.toMap());
@@ -86,19 +88,29 @@ class SplitRepository {
           'New group expenses require an edge settlement ledger.',
         );
       }
-      final explicitBills = bills ?? split.bills;
-      if (split.allocationMode == SplitExpenseModel.perBillAllocation) {
-        SplitBillAllocation.validateBills(explicitBills ?? [], participants);
+      var explicitBills = bills ?? split.bills;
+      if (split.allocationMode != SplitExpenseModel.perBillAllocation) {
+        _assertLegacyNoAdjustments(split, explicitBills);
       }
-      final splitToSave = _splitWithTotalsFromBills(split, explicitBills);
-      var participantsToSave = explicitBills == null
-          ? participants
-          : _participantsWithExpensePaidFromBills(participants, explicitBills);
+      late SplitExpenseModel splitToSave;
+      late List<SplitParticipantModel> participantsToSave;
       if (split.allocationMode == SplitExpenseModel.perBillAllocation) {
-        participantsToSave = _participantsWithSharesFromBills(
-          participantsToSave,
-          explicitBills!,
+        final receipt = SplitReceiptAllocation.calculate(
+          split,
+          explicitBills ?? [],
+          participants,
         );
+        splitToSave = receipt.split;
+        explicitBills = receipt.bills;
+        participantsToSave = receipt.participants;
+      } else {
+        splitToSave = _splitWithTotalsFromBills(split, explicitBills);
+        participantsToSave = explicitBills == null
+            ? participants
+            : _participantsWithExpensePaidFromBills(
+                participants,
+                explicitBills,
+              );
       }
       final splitId = await txn.insert('split_expenses', splitToSave.toMap());
 
@@ -322,6 +334,74 @@ class SplitRepository {
     );
   }
 
+  /// A settled label can also mean that no transfers were ever needed.
+  Future<bool> canEditFinancials(int splitId) async {
+    final split = await getSplitById(splitId);
+    if (split == null ||
+        split.settlementMode != SplitExpenseModel.edgeLedgerSettlement ||
+        (split.participants ?? []).any((person) => person.paid > 0)) {
+      return false;
+    }
+    final db = await _dbHelper.database;
+    final events = await db.rawQuery(
+      '''
+      SELECT e.id FROM split_payment_events e
+      JOIN split_obligations o ON o.id = e.obligation_id
+      WHERE o.split_id = ? LIMIT 1
+    ''',
+      [splitId],
+    );
+    if (events.isNotEmpty) return false;
+    for (final table in ['contact_settlement_effects', 'split_review_audit']) {
+      final rows = await db.query(
+        table,
+        columns: ['id'],
+        where: 'split_id = ?',
+        whereArgs: [splitId],
+        limit: 1,
+      );
+      if (rows.isNotEmpty) return false;
+    }
+    return true;
+  }
+
+  Future<void> updateSplitMetadata(
+    int splitId,
+    String title,
+    String? description,
+  ) {
+    if (title.trim().isEmpty) {
+      throw const FormatException('Enter a group expense title.');
+    }
+    return _dbHelper.transaction((txn) async {
+      final rows = await txn.query(
+        'split_expenses',
+        columns: ['id'],
+        where: 'id = ?',
+        whereArgs: [splitId],
+        limit: 1,
+      );
+      if (rows.isEmpty) throw StateError('Group expense no longer exists.');
+      final updatedAt = DateTime.now().toIso8601String();
+      await txn.update(
+        'split_expenses',
+        {
+          'title': title.trim(),
+          'description': description?.trim(),
+          'updated_at': updatedAt,
+        },
+        where: 'id = ?',
+        whereArgs: [splitId],
+      );
+      await txn.update(
+        'transactions',
+        {'description': 'Split: ${title.trim()}', 'updated_at': updatedAt},
+        where: 'source_type = ? AND source_id = ?',
+        whereArgs: [AppConstants.sourceTypeSplit, splitId],
+      );
+    });
+  }
+
   // Get participants for a split
   Future<List<SplitParticipantModel>> getParticipantsBySplitId(
     int splitId,
@@ -538,6 +618,21 @@ class SplitRepository {
         .toList();
   }
 
+  void _assertLegacyNoAdjustments(
+    SplitExpenseModel split,
+    List<SplitBillModel>? bills,
+  ) {
+    if (split.discountInput != 0 ||
+        split.discountAmountPaise != 0 ||
+        (bills ?? const <SplitBillModel>[]).any(
+          (bill) => bill.kind == SplitBillModel.gstKind,
+        )) {
+      throw const FormatException(
+        'Receipt adjustments require itemized group shares.',
+      );
+    }
+  }
+
   SplitExpenseModel _splitWithTotalsFromBills(
     SplitExpenseModel split,
     List<SplitBillModel>? bills,
@@ -596,31 +691,6 @@ class SplitRepository {
           ),
         )
         .toList(growable: false);
-  }
-
-  List<SplitParticipantModel> _participantsWithSharesFromBills(
-    List<SplitParticipantModel> participants,
-    List<SplitBillModel> bills,
-  ) {
-    final totals = SplitBillAllocation.contactTotals(bills);
-    return participants.map((participant) {
-      final shareAmount = SplitBillAllocation.toRupees(
-        totals[participant.contactId] ?? 0,
-      );
-      final due = (shareAmount - participant.expensePaid).abs();
-      if (participant.paid < 0 ||
-          participant.paid > due + SplitSettlementCalculator.tolerance) {
-        throw const FormatException('A saved payment exceeds the new balance.');
-      }
-      return participant.copyWith(
-        shareAmount: shareAmount,
-        status:
-            due <= SplitSettlementCalculator.tolerance ||
-                participant.paid >= due - SplitSettlementCalculator.tolerance
-            ? AppConstants.statusPaid
-            : AppConstants.statusPending,
-      );
-    }).toList();
   }
 
   List<SplitBillModel> _billsForSplit(
@@ -761,7 +831,10 @@ class SplitRepository {
           ? await _getParticipantsBySplitIdInTransaction(txn, splitId)
           : null;
       final participantsSource = participants ?? existingParticipants ?? [];
-      final explicitBills = bills ?? split.bills;
+      var explicitBills = bills ?? split.bills;
+      if (split.allocationMode != SplitExpenseModel.perBillAllocation) {
+        _assertLegacyNoAdjustments(split, explicitBills);
+      }
       final oldSplit = await _getSplitByIdInTransaction(txn, splitId);
       if (oldSplit == null) throw StateError('Group expense no longer exists.');
       if (oldSplit.allocationMode != split.allocationMode) {
@@ -772,24 +845,25 @@ class SplitRepository {
       if (oldSplit.settlementMode != split.settlementMode) {
         throw StateError('The settlement ledger mode cannot be changed here.');
       }
+      late SplitExpenseModel splitToSave;
+      late List<SplitParticipantModel> participantsToSave;
       if (split.allocationMode == SplitExpenseModel.perBillAllocation) {
-        SplitBillAllocation.validateBills(
+        final receipt = SplitReceiptAllocation.calculate(
+          split,
           explicitBills ?? [],
           participantsSource,
         );
-      }
-      final splitToSave = _splitWithTotalsFromBills(split, explicitBills);
-      var participantsToSave = explicitBills == null
-          ? participantsSource
-          : _participantsWithExpensePaidFromBills(
-              participantsSource,
-              explicitBills,
-            );
-      if (split.allocationMode == SplitExpenseModel.perBillAllocation) {
-        participantsToSave = _participantsWithSharesFromBills(
-          participantsToSave,
-          explicitBills!,
-        );
+        splitToSave = receipt.split;
+        explicitBills = receipt.bills;
+        participantsToSave = receipt.participants;
+      } else {
+        splitToSave = _splitWithTotalsFromBills(split, explicitBills);
+        participantsToSave = explicitBills == null
+            ? participantsSource
+            : _participantsWithExpensePaidFromBills(
+                participantsSource,
+                explicitBills,
+              );
       }
 
       final oldParticipants = await _getParticipantsBySplitIdInTransaction(
@@ -946,6 +1020,11 @@ class SplitRepository {
     if (oldSplit.id == null ||
         (oldSplit.totalAmount - incoming.totalAmount).abs() > 0.000001 ||
         (oldSplit.paidByUser - incoming.paidByUser).abs() > 0.000001 ||
+        oldSplit.discountMode != incoming.discountMode ||
+        oldSplit.discountInput != incoming.discountInput ||
+        oldSplit.discountAmountPaise != incoming.discountAmountPaise ||
+        oldSplit.checkoutPayerContactId != incoming.checkoutPayerContactId ||
+        oldSplit.checkoutPayerChosen != incoming.checkoutPayerChosen ||
         oldSplit.date != incoming.date ||
         oldSplit.settlementRouteMode != incoming.settlementRouteMode ||
         oldSplit.settlementMediatorContactId !=
@@ -978,6 +1057,7 @@ class SplitRepository {
       if (old == null ||
           old.date != bill.date ||
           (old.amount - bill.amount).abs() > 0.000001 ||
+          old.kind != bill.kind ||
           old.paidByUser != bill.paidByUser ||
           old.paidByContactId != bill.paidByContactId ||
           old.splitEqually != bill.splitEqually ||

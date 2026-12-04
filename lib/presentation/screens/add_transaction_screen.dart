@@ -4,6 +4,8 @@ import 'package:borrow_ledger/core/constants/app_functions.dart';
 import 'package:borrow_ledger/core/utils/currency_formatter.dart';
 import 'package:borrow_ledger/core/utils/form_input_utils.dart';
 import 'package:borrow_ledger/data/models/transaction_model.dart';
+import 'package:borrow_ledger/core/services/receipt_attachment_service.dart';
+import 'package:borrow_ledger/data/models/receipt_attachment_model.dart';
 import 'package:borrow_ledger/l10n/app_localizations.dart';
 import 'package:borrow_ledger/presentation/cubit/borrow_lend_cubit.dart';
 import 'package:flutter/material.dart';
@@ -26,6 +28,7 @@ import '../widgets/app_list_avatar.dart';
 import '../widgets/app_segmented_control.dart';
 import '../widgets/custom_text_field.dart';
 import '../widgets/person_picker_sheet.dart';
+import '../widgets/receipt_attachment_editor.dart';
 import '../widgets/shared_spend_purpose_suggestions.dart';
 import '../widgets/udhari_item_suggestions.dart';
 import '../widgets/udhari_quantity_suggestions.dart';
@@ -78,6 +81,10 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
   bool _sharedSplitEqually = true;
   bool _sharedCostEnabled = false;
   bool _legacySharedExpense = false;
+  ReceiptAttachmentModel? _existingReceipt;
+  ReceiptAttachmentDraft? _receiptDraft;
+  bool _removeExistingReceipt = false;
+  bool _saving = false;
 
   @override
   void initState() {
@@ -94,6 +101,9 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
       _nameController.text = widget.transaction!.contactName ?? '';
       _phoneController.text = widget.transaction!.contactPhone ?? '';
       _selectedDate = widget.transaction!.date;
+      if (!widget.transaction!.isSplit && !widget.transaction!.isSettlement) {
+        _loadExistingReceipt(widget.transaction!.id);
+      }
       _currentTransactionType = widget.transaction!.type;
       _currentTransactionCategory = widget.transaction!.category;
       _sharedPaidByUser =
@@ -127,6 +137,13 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
         _usePhoneContacts = false;
       }
     }
+  }
+
+  Future<void> _loadExistingReceipt(int? id) async {
+    if (id == null) return;
+    final attachment = await ReceiptAttachmentService.instance
+        .getForTransaction(id);
+    if (mounted) setState(() => _existingReceipt = attachment);
   }
 
   Future<void> _loadContacts() async {
@@ -351,6 +368,25 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                         ),
                       ),
                     ],
+                    if ([
+                          AppConstants.categoryCash,
+                          AppConstants.categoryUdhari,
+                          AppConstants.categorySharedSpend,
+                        ].contains(_currentTransactionCategory) &&
+                        !(widget.transaction?.isSettlement ?? false)) ...[
+                      const SizedBox(height: 8),
+                      ReceiptAttachmentEditor(
+                        existing: _existingReceipt,
+                        draft: _receiptDraft,
+                        removeExisting: _removeExistingReceipt,
+                        onDraftChanged: (draft) =>
+                            setState(() => _receiptDraft = draft),
+                        onRemoveExisting: () =>
+                            setState(() => _removeExistingReceipt = true),
+                        onUndoRemoveExisting: () =>
+                            setState(() => _removeExistingReceipt = false),
+                      ),
+                    ],
                     const SizedBox(height: 10),
                   ],
                 ),
@@ -370,7 +406,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
     return SizedBox(
       width: double.infinity,
       child: FilledButton(
-        onPressed: onPressed,
+        onPressed: _saving ? null : onPressed,
         style:
             FilledButton.styleFrom(
               backgroundColor: color,
@@ -1178,189 +1214,232 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
   Future<void> _saveTransaction() async {
     final tr = AppLocalizations.of(context)!;
 
-    if (_formKey.currentState!.validate()) {
-      final contactRepo = context.read<ContactRepository>();
-      final borrowLendCubit = context.read<BorrowLendCubit>();
-      ContactModel? contactToUse;
+    if (_saving || !_formKey.currentState!.validate()) return;
+    setState(() => _saving = true);
+    final contactRepo = context.read<ContactRepository>();
+    final borrowLendCubit = context.read<BorrowLendCubit>();
+    ContactModel? contactToUse;
 
-      // Handle contact selection based on mode
-      if (_usePhoneContacts) {
-        if (_selectedContact == null) {
-          showWarningSnackbar(context, tr.pleaseSelectContactFromPhone);
-          return;
-        }
-
-        if (_selectedContact!.id == null) {
-          try {
-            final id = await contactRepo.createContact(_selectedContact!);
-            contactToUse = _selectedContact!.copyWith(id: id);
-          } catch (e) {
-            if (mounted) showFailureSnackbar(context, '${tr.failedToSave}: $e');
-            return;
-          }
-        } else {
-          contactToUse = _selectedContact;
-        }
-      } else {
-        final name = _nameController.text.trim();
-        final phone = _phoneController.text.trim();
-
-        if (name.isEmpty) {
-          showFailureSnackbar(context, tr.pleaseEnterContactName);
-          return;
-        }
-        if (!FormInputUtils.isValidOptionalPhone(phone)) {
-          showFailureSnackbar(context, tr.invalidPhone);
-          return;
-        }
-
-        try {
-          final normalizedPhone = FormInputUtils.normalizePhone(phone);
-          final existingContacts = await contactRepo.getContactsForPicker();
-          final existing = existingContacts
-              .where(
-                (c) =>
-                    (normalizedPhone.isNotEmpty &&
-                        FormInputUtils.normalizePhone(c.phone ?? '') ==
-                            normalizedPhone) ||
-                    (normalizedPhone.isEmpty &&
-                        c.name.toLowerCase() == name.toLowerCase()),
-              )
-              .firstOrNull;
-
-          if (existing != null) {
-            contactToUse = existing;
-          } else {
-            final newContact = ContactModel(
-              name: name,
-              phone: phone.isEmpty ? null : phone,
-            );
-            final id = await contactRepo.createContact(newContact);
-            contactToUse = newContact.copyWith(id: id);
-          }
-        } catch (e) {
-          if (mounted) showFailureSnackbar(context, '${tr.failedToSave}: $e');
-          return;
-        }
-      }
-
-      if (contactToUse == null || contactToUse.id == null) {
-        if (mounted) showFailureSnackbar(context, tr.failedToSave);
+    // Handle contact selection based on mode
+    if (_usePhoneContacts) {
+      if (_selectedContact == null) {
+        setState(() => _saving = false);
+        showWarningSnackbar(context, tr.pleaseSelectContactFromPhone);
         return;
       }
 
-      // Record item usage for udhari transactions
-      if (_currentTransactionCategory == AppConstants.categoryUdhari &&
-          _itemNameController.text.trim().isNotEmpty) {
+      if (_selectedContact!.id == null) {
         try {
-          final udhariRepo = UdhariItemRepository();
-          await udhariRepo.recordItemUsage(_itemNameController.text.trim());
-          log('Recorded udhari item usage: ${_itemNameController.text.trim()}');
+          final id = await contactRepo.createContact(_selectedContact!);
+          contactToUse = _selectedContact!.copyWith(id: id);
         } catch (e) {
-          log('Failed to record item usage: $e');
-          // Don't block transaction if item recording fails
+          if (mounted) {
+            setState(() => _saving = false);
+            showFailureSnackbar(context, '${tr.failedToSave}: $e');
+          }
+          return;
         }
+      } else {
+        contactToUse = _selectedContact;
+      }
+    } else {
+      final name = _nameController.text.trim();
+      final phone = _phoneController.text.trim();
+
+      if (name.isEmpty) {
+        setState(() => _saving = false);
+        showFailureSnackbar(context, tr.pleaseEnterContactName);
+        return;
+      }
+      if (!FormInputUtils.isValidOptionalPhone(phone)) {
+        setState(() => _saving = false);
+        showFailureSnackbar(context, tr.invalidPhone);
+        return;
       }
 
-      if (_currentTransactionCategory == AppConstants.categoryUdhari &&
-          _quantityController.text.trim().isNotEmpty) {
-        try {
-          final quantityRepo = UdhariQuantityRepository();
-          await quantityRepo.recordQuantityUsage(
-            _quantityController.text.trim(),
-          );
-          log(
-            'Recorded udhari quantity usage: ${_quantityController.text.trim()}',
-          );
-        } catch (e) {
-          log('Failed to record quantity usage: $e');
-        }
-      }
-
-      if (_currentTransactionCategory == AppConstants.categorySharedSpend &&
-          _descriptionController.text.trim().isNotEmpty) {
-        try {
-          final purposeRepo = SharedSpendPurposeRepository();
-          await purposeRepo.recordPurposeUsage(
-            _descriptionController.text.trim(),
-          );
-          log(
-            'Recorded shared spend purpose usage: ${_descriptionController.text.trim()}',
-          );
-        } catch (e) {
-          log('Failed to record shared spend purpose usage: $e');
-        }
-      }
-
-      final isSavingShared =
-          _currentTransactionCategory == AppConstants.categorySharedSpend;
-      final isSavingCash =
-          _currentTransactionCategory == AppConstants.categoryCash;
-      final itemName = _itemNameController.text.trim();
-      final quantity = _quantityController.text.trim();
-      final description = _descriptionController.text.trim();
-      final amount = double.parse(_amountController.text.trim());
-      final sharedAmounts = isSavingShared
-          ? (_sharedCostEnabled
-                ? SharedExpenseAmounts.sharedCost(
-                    totalAmount: _sharedTotalAmount,
-                    counterpartyShare: amount,
-                    paidByUser: _sharedPaidByUser,
-                  )
-                : SharedExpenseAmounts.paidOnBehalf(
-                    amount: amount,
-                    paidByUser: _sharedPaidByUser,
-                  ))
-          : null;
-
-      final transaction = TransactionModel(
-        id: widget.transaction?.id,
-        type: isSavingShared
-            ? (_sharedPaidByUser
-                  ? AppConstants.typeLend
-                  : AppConstants.typeBorrow)
-            : _currentTransactionType,
-        category: _currentTransactionCategory,
-        contactId: contactToUse.id!,
-        amount: amount,
-        itemName: isSavingCash || isSavingShared || itemName.isEmpty
-            ? null
-            : itemName,
-        quantity: isSavingCash || isSavingShared || quantity.isEmpty
-            ? null
-            : quantity,
-        expectedDate: isSavingShared ? null : _expectedDate,
-        description: description.isEmpty ? null : description,
-        date: _selectedDate,
-        createdAt: widget.transaction?.createdAt,
-        updatedAt: widget.transaction?.updatedAt,
-        isSettlement: widget.transaction?.isSettlement ?? false,
-        sourceType: isSavingShared ? AppConstants.sourceTypeSharedSpend : null,
-        sharedTotalAmount: sharedAmounts?.totalAmount,
-        sharedUserShare: sharedAmounts?.userShare
-            ?.clamp(0, double.infinity)
-            .toDouble(),
-        sharedContactShare: sharedAmounts?.contactShare
-            ?.clamp(0, double.infinity)
-            .toDouble(),
-        sharedPaidByUser: isSavingShared ? _sharedPaidByUser : null,
-        contactName: contactToUse.name,
-        contactPhone: contactToUse.phone,
-        contactAvatar: contactToUse.avatar,
-      );
-      log("transaction: ${transaction.toMap()}");
       try {
-        if (widget.transaction == null) {
-          await borrowLendCubit.createTransaction(transaction);
-        } else {
-          await borrowLendCubit.updateTransaction(transaction);
-        }
+        final normalizedPhone = FormInputUtils.normalizePhone(phone);
+        final existingContacts = await contactRepo.getContactsForPicker();
+        final existing = existingContacts
+            .where(
+              (c) =>
+                  (normalizedPhone.isNotEmpty &&
+                      FormInputUtils.normalizePhone(c.phone ?? '') ==
+                          normalizedPhone) ||
+                  (normalizedPhone.isEmpty &&
+                      c.name.toLowerCase() == name.toLowerCase()),
+            )
+            .firstOrNull;
 
-        if (mounted) {
-          Navigator.pop(context, true);
+        if (existing != null) {
+          contactToUse = existing;
+        } else {
+          final newContact = ContactModel(
+            name: name,
+            phone: phone.isEmpty ? null : phone,
+          );
+          final id = await contactRepo.createContact(newContact);
+          contactToUse = newContact.copyWith(id: id);
         }
       } catch (e) {
-        if (mounted) showFailureSnackbar(context, '${tr.failedToSave}: $e');
+        if (mounted) {
+          setState(() => _saving = false);
+          showFailureSnackbar(context, '${tr.failedToSave}: $e');
+        }
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    if (contactToUse == null || contactToUse.id == null) {
+      if (mounted) {
+        setState(() => _saving = false);
+        showFailureSnackbar(context, tr.failedToSave);
+      }
+      return;
+    }
+
+    // Record item usage for udhari transactions
+    if (_currentTransactionCategory == AppConstants.categoryUdhari &&
+        _itemNameController.text.trim().isNotEmpty) {
+      try {
+        final udhariRepo = UdhariItemRepository();
+        await udhariRepo.recordItemUsage(_itemNameController.text.trim());
+        log('Recorded udhari item usage: ${_itemNameController.text.trim()}');
+      } catch (e) {
+        log('Failed to record item usage: $e');
+        // Don't block transaction if item recording fails
+      }
+    }
+
+    if (_currentTransactionCategory == AppConstants.categoryUdhari &&
+        _quantityController.text.trim().isNotEmpty) {
+      try {
+        final quantityRepo = UdhariQuantityRepository();
+        await quantityRepo.recordQuantityUsage(_quantityController.text.trim());
+        log(
+          'Recorded udhari quantity usage: ${_quantityController.text.trim()}',
+        );
+      } catch (e) {
+        log('Failed to record quantity usage: $e');
+      }
+    }
+
+    if (_currentTransactionCategory == AppConstants.categorySharedSpend &&
+        _descriptionController.text.trim().isNotEmpty) {
+      try {
+        final purposeRepo = SharedSpendPurposeRepository();
+        await purposeRepo.recordPurposeUsage(
+          _descriptionController.text.trim(),
+        );
+        log(
+          'Recorded shared spend purpose usage: ${_descriptionController.text.trim()}',
+        );
+      } catch (e) {
+        log('Failed to record shared spend purpose usage: $e');
+      }
+    }
+
+    if (!mounted) return;
+    final isSavingShared =
+        _currentTransactionCategory == AppConstants.categorySharedSpend;
+    final isSavingCash =
+        _currentTransactionCategory == AppConstants.categoryCash;
+    final itemName = _itemNameController.text.trim();
+    final quantity = _quantityController.text.trim();
+    final description = _descriptionController.text.trim();
+    final amount = double.parse(_amountController.text.trim());
+    final sharedAmounts = isSavingShared
+        ? (_sharedCostEnabled
+              ? SharedExpenseAmounts.sharedCost(
+                  totalAmount: _sharedTotalAmount,
+                  counterpartyShare: amount,
+                  paidByUser: _sharedPaidByUser,
+                )
+              : SharedExpenseAmounts.paidOnBehalf(
+                  amount: amount,
+                  paidByUser: _sharedPaidByUser,
+                ))
+        : null;
+
+    final transaction = TransactionModel(
+      id: widget.transaction?.id,
+      type: isSavingShared
+          ? (_sharedPaidByUser
+                ? AppConstants.typeLend
+                : AppConstants.typeBorrow)
+          : _currentTransactionType,
+      category: _currentTransactionCategory,
+      contactId: contactToUse.id!,
+      amount: amount,
+      itemName: isSavingCash || isSavingShared || itemName.isEmpty
+          ? null
+          : itemName,
+      quantity: isSavingCash || isSavingShared || quantity.isEmpty
+          ? null
+          : quantity,
+      expectedDate: isSavingShared ? null : _expectedDate,
+      description: description.isEmpty ? null : description,
+      date: _selectedDate,
+      createdAt: widget.transaction?.createdAt,
+      updatedAt: widget.transaction?.updatedAt,
+      isSettlement: widget.transaction?.isSettlement ?? false,
+      sourceType: isSavingShared ? AppConstants.sourceTypeSharedSpend : null,
+      sharedTotalAmount: sharedAmounts?.totalAmount,
+      sharedUserShare: sharedAmounts?.userShare
+          ?.clamp(0, double.infinity)
+          .toDouble(),
+      sharedContactShare: sharedAmounts?.contactShare
+          ?.clamp(0, double.infinity)
+          .toDouble(),
+      sharedPaidByUser: isSavingShared ? _sharedPaidByUser : null,
+      contactName: contactToUse.name,
+      contactPhone: contactToUse.phone,
+      contactAvatar: contactToUse.avatar,
+    );
+    log("transaction: ${transaction.toMap()}");
+    try {
+      final id = widget.transaction == null
+          ? await borrowLendCubit.createTransaction(transaction)
+          : await borrowLendCubit.updateTransaction(transaction);
+      if (id == null) {
+        if (mounted) {
+          setState(() => _saving = false);
+          showFailureSnackbar(
+            context,
+            borrowLendCubit.state.error ?? tr.failedToSave,
+          );
+        }
+        return;
+      }
+
+      var receiptFailed = false;
+      try {
+        if (_receiptDraft != null) {
+          await ReceiptAttachmentService.instance.saveForOwner(
+            type: ReceiptAttachmentOwnerType.transaction,
+            ownerId: id,
+            draft: _receiptDraft!,
+          );
+        } else if (_removeExistingReceipt) {
+          await ReceiptAttachmentService.instance.removeForOwner(
+            ReceiptAttachmentOwnerType.transaction,
+            id,
+          );
+        }
+      } catch (_) {
+        receiptFailed = true;
+      }
+      if (mounted) {
+        if (receiptFailed) {
+          showFailureSnackbar(context, tr.receiptAttachmentFailed);
+        }
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        showFailureSnackbar(context, '${tr.failedToSave}: $e');
       }
     }
   }

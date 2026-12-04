@@ -7,7 +7,7 @@ permalink: /privacy-policy/
 
 # HisaabMate Privacy Policy
 
-**Effective date:** 29 September 2026
+**Effective date:** 3 December 2026
 
 HisaabMate is a local-first personal finance app developed by **Sagar Haridas Kalel**. It helps you record borrowing, lending, expenses, shared spending, group expenses, and settlements.
 
@@ -18,6 +18,8 @@ Depending on the features you use, HisaabMate may store the following on your de
 - Ledger records, expenses, split expenses, and settlement details.
 - Contact names, phone numbers, email addresses, and UPI IDs that you enter or choose to use.
 - Contact profile photos selected from your device or taken with the camera.
+- Optional receipt images or PDFs that you attach to a personal expense, an
+  eligible contact transaction, or a whole group expense.
 - App preferences such as language and theme.
 
 ## Where your data is stored
@@ -30,7 +32,11 @@ We do not collect or transmit your personal or financial data to our servers.
 
 The app requests contacts access only when you choose a contact-related feature. Contacts are used to help create or match ledger contacts; HisaabMate does not modify your device contacts.
 
-Camera and photo-library access are optional. They are used only when you choose to take or select a contact profile photo.
+Camera and photo-library access are optional. They are used only when you
+choose to take or select a contact profile photo or expense receipt. Receipt
+attachments are stored in app-private local storage. A group expense can have
+one receipt for the group record; receipts are not attached to individual bill
+lines. Settlement/payment records do not accept receipt attachments.
 
 ## App Lock and device authentication
 
@@ -38,11 +44,22 @@ App Lock is optional and can be enabled from Settings. When enabled, HisaabMate 
 
 ## Backups and sharing
 
-When you choose Export Data, HisaabMate creates a backup containing your records, contact details, UPI IDs, and saved contact photos. The backup is saved to a location selected by you through the operating system’s file picker.
+When you choose Export Data, HisaabMate creates a backup containing your
+records, receipt attachments, contact details, UPI IDs, and saved contact
+photos. Receipt files are included only in this explicit app export, which is
+password-encrypted. Receipt attachments are excluded from automatic Android
+cloud/device-transfer backups and marked excluded from iOS device backups.
+The encrypted backup is saved to a location selected by you through the
+operating system’s file picker.
 
 You may also share a backup through the operating system share sheet. Once you share a file, the receiving app, service, or person may store or access it according to their own policies. Share backups only with destinations and people you trust.
 
 New backups are encrypted by default with a password you choose. HisaabMate does not store or transmit that password and cannot recover it if forgotten. The password is required to restore the backup. Older unencrypted backup files remain importable for compatibility, but should be exported again using the current encrypted format.
+
+Receipts are not added to generated statements or group invoices. If you want
+to send a receipt, open it and use its separate Share action. Once shared, the
+receiving app, service, or person may store or access that file according to
+their own policies.
 
 Backups are not automatically uploaded to HisaabMate or deleted when you clear app data or uninstall the app. You are responsible for managing copies you save or share.
 
@@ -56,6 +73,7 @@ You can:
 
 - Use the app without creating an account.
 - Deny optional contacts, camera, or photo-library permissions.
+- Choose whether to attach, replace, or remove a receipt when editing a record.
 - Export your data when you choose.
 - Import a backup, which replaces the current app records after confirmation.
 - Clear app data from the app’s settings.

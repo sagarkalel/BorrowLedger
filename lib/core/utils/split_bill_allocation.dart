@@ -1,4 +1,5 @@
 import 'package:borrow_ledger/data/models/split_model.dart';
+import 'package:borrow_ledger/core/utils/split_receipt_allocation.dart';
 
 /// New group expenses allocate in paise so each bill has an exact total.
 class SplitBillAllocation {
@@ -145,42 +146,61 @@ class SplitBillAllocation {
       }
       for (final row in rows['split_expenses'] ?? const []) {
         if (row['allocation_mode'] != SplitExpenseModel.perBillAllocation) {
+          final oldBills = billsBySplit[row['id']] ?? <SplitBillModel>[];
+          if (((row['discount_input'] as num?)?.toInt() ?? 0) != 0 ||
+              ((row['discount_amount_paise'] as num?)?.toInt() ?? 0) != 0 ||
+              oldBills.any((bill) => bill.kind == SplitBillModel.gstKind)) {
+            throw const FormatException(
+              'Legacy group expenses cannot contain receipt adjustments.',
+            );
+          }
           continue;
         }
         final id = row['id'] as int;
         final bills = billsBySplit[id] ?? <SplitBillModel>[];
         final participants =
             participantsBySplit[id] ?? <SplitParticipantModel>[];
-        validateBills(bills, participants);
-        final billTotal = bills.fold<int>(
-          0,
-          (sum, bill) => sum + toPaise(bill.amount),
+        final receipt = SplitReceiptAllocation.calculate(
+          SplitExpenseModel.fromMap(row),
+          bills,
+          participants,
         );
-        final userPaid = bills.fold<int>(
-          0,
-          (sum, bill) => sum + (bill.paidByUser ? toPaise(bill.amount) : 0),
-        );
-        if (billTotal != toPaise((row['total_amount'] as num).toDouble()) ||
-            userPaid != toPaise((row['paid_by_user'] as num).toDouble())) {
+        if (toPaise(receipt.split.totalAmount) !=
+                toPaise((row['total_amount'] as num).toDouble()) ||
+            toPaise(receipt.split.paidByUser) !=
+                toPaise((row['paid_by_user'] as num).toDouble()) ||
+            receipt.split.discountAmountPaise !=
+                ((row['discount_amount_paise'] as num?)?.toInt() ?? 0)) {
           throw const FormatException('Group totals do not match bills.');
         }
-        final shares = contactTotals(bills);
+        final calculatedByContact = {
+          for (final participant in receipt.participants)
+            participant.contactId: participant,
+        };
         for (final participant in participants) {
-          final paid = bills.fold<int>(
-            0,
-            (sum, bill) =>
-                sum +
-                (!bill.paidByUser &&
-                        bill.paidByContactId == participant.contactId
-                    ? toPaise(bill.amount)
-                    : 0),
-          );
-          if ((shares[participant.contactId] ?? 0) !=
+          final calculated = calculatedByContact[participant.contactId]!;
+          if (toPaise(calculated.shareAmount) !=
                   toPaise(participant.shareAmount) ||
-              paid != toPaise(participant.expensePaid)) {
+              toPaise(calculated.expensePaid) !=
+                  toPaise(participant.expensePaid)) {
             throw const FormatException(
               'Participant totals do not match bills.',
             );
+          }
+        }
+        for (var index = 0; index < bills.length; index++) {
+          if (bills[index].kind != SplitBillModel.gstKind) continue;
+          final actual = {
+            for (final share in bills[index].shares)
+              share.contactId: share.amountPaise,
+          };
+          final expected = {
+            for (final share in receipt.bills[index].shares)
+              share.contactId: share.amountPaise,
+          };
+          if (actual.length != expected.length ||
+              actual.keys.any((key) => actual[key] != expected[key])) {
+            throw const FormatException('GST shares do not match item shares.');
           }
         }
       }

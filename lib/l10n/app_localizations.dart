@@ -2522,6 +2522,12 @@ abstract class AppLocalizations {
   /// **'Split among'**
   String get splitAmong;
 
+  /// No description provided for @shareDetailsNotRecorded.
+  ///
+  /// In en, this message translates to:
+  /// **'Share details not recorded'**
+  String get shareDetailsNotRecorded;
+
   /// No description provided for @sharingPeople.
   ///
   /// In en, this message translates to:
@@ -2671,6 +2677,132 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Bills total'**
   String get billsTotal;
+
+  /// No description provided for @billSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Bill summary'**
+  String get billSummary;
+
+  /// No description provided for @itemsSubtotal.
+  ///
+  /// In en, this message translates to:
+  /// **'Items subtotal'**
+  String get itemsSubtotal;
+
+  /// No description provided for @addDiscount.
+  ///
+  /// In en, this message translates to:
+  /// **'Add discount'**
+  String get addDiscount;
+
+  /// No description provided for @apply.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply'**
+  String get apply;
+
+  /// No description provided for @selectPayer.
+  ///
+  /// In en, this message translates to:
+  /// **'Select payer'**
+  String get selectPayer;
+
+  /// No description provided for @addGst.
+  ///
+  /// In en, this message translates to:
+  /// **'Add GST'**
+  String get addGst;
+
+  /// No description provided for @removeDiscount.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove discount'**
+  String get removeDiscount;
+
+  /// No description provided for @removeGst.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove GST'**
+  String get removeGst;
+
+  /// No description provided for @receiptAdjustments.
+  ///
+  /// In en, this message translates to:
+  /// **'Receipt adjustments'**
+  String get receiptAdjustments;
+
+  /// No description provided for @receiptAdjustmentsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Discount is shared based on each person\'s original items. GST is shared based on their amount after discount.'**
+  String get receiptAdjustmentsHelp;
+
+  /// No description provided for @receiptItems.
+  ///
+  /// In en, this message translates to:
+  /// **'Items'**
+  String get receiptItems;
+
+  /// No description provided for @shareCalculationTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Share calculation'**
+  String get shareCalculationTitle;
+
+  /// No description provided for @finalShare.
+  ///
+  /// In en, this message translates to:
+  /// **'Final share'**
+  String get finalShare;
+
+  /// No description provided for @exportPeopleAndShares.
+  ///
+  /// In en, this message translates to:
+  /// **'People & shares'**
+  String get exportPeopleAndShares;
+
+  /// No description provided for @seeHowSharesCalculated.
+  ///
+  /// In en, this message translates to:
+  /// **'See how shares were calculated'**
+  String get seeHowSharesCalculated;
+
+  /// No description provided for @hideShareCalculation.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide share calculation'**
+  String get hideShareCalculation;
+
+  /// No description provided for @discountAmount.
+  ///
+  /// In en, this message translates to:
+  /// **'Discount'**
+  String get discountAmount;
+
+  /// No description provided for @discountPercent.
+  ///
+  /// In en, this message translates to:
+  /// **'Discount %'**
+  String get discountPercent;
+
+  /// No description provided for @gstAmount.
+  ///
+  /// In en, this message translates to:
+  /// **'GST amount'**
+  String get gstAmount;
+
+  /// No description provided for @checkoutPayer.
+  ///
+  /// In en, this message translates to:
+  /// **'Paid at checkout by'**
+  String get checkoutPayer;
+
+  /// No description provided for @oldGstBillReminder.
+  ///
+  /// In en, this message translates to:
+  /// **'If GST is already listed as a bill, remove that bill before entering GST here.'**
+  String get oldGstBillReminder;
 
   /// No description provided for @paidTotalExceedsBills.
   ///
@@ -3776,6 +3908,12 @@ abstract class AppLocalizations {
   /// **'Contact references and photos'**
   String get contactReferences;
 
+  /// No description provided for @receiptFilesInBackup.
+  ///
+  /// In en, this message translates to:
+  /// **'Receipt attachments'**
+  String get receiptFilesInBackup;
+
   /// No description provided for @canShareBackupFile.
   ///
   /// In en, this message translates to:
@@ -3785,7 +3923,7 @@ abstract class AppLocalizations {
   /// No description provided for @backupSecurityWarning.
   ///
   /// In en, this message translates to:
-  /// **'This backup contains sensitive financial records, contacts, UPI IDs, and photos. It will be encrypted with a password you enter. The password is required to restore it and cannot be recovered by HisaabMate.'**
+  /// **'This backup contains sensitive records, receipt files, contacts, UPI IDs, and photos. It will be encrypted with a password you enter. The password is required to restore it and cannot be recovered by HisaabMate.'**
   String get backupSecurityWarning;
 
   /// No description provided for @backupPasswordTitle.
@@ -4283,7 +4421,7 @@ abstract class AppLocalizations {
   /// No description provided for @createsJsonFile.
   ///
   /// In en, this message translates to:
-  /// **'Creates an encrypted backup file containing:'**
+  /// **'Creates an encrypted backup archive containing:'**
   String get createsJsonFile;
 
   /// No description provided for @fileSavedLocally.
@@ -4355,8 +4493,128 @@ abstract class AppLocalizations {
   /// No description provided for @backupFilesInJson.
   ///
   /// In en, this message translates to:
-  /// **'New backups encrypt your records, contact details, UPI IDs, and saved contact photos with your password. HisaabMate cannot recover a forgotten password; sharing the file gives the receiving destination access to the encrypted file.'**
+  /// **'New backups encrypt your records, receipt attachments, contact details, UPI IDs, and saved contact photos with your password. Receipt files are included in this encrypted export, not automatic device backups. HisaabMate cannot recover a forgotten password.'**
   String get backupFilesInJson;
+
+  /// No description provided for @receiptAttachment.
+  ///
+  /// In en, this message translates to:
+  /// **'Receipt attachment'**
+  String get receiptAttachment;
+
+  /// No description provided for @receiptOptional.
+  ///
+  /// In en, this message translates to:
+  /// **'Receipt (Optional)'**
+  String get receiptOptional;
+
+  /// No description provided for @receiptOptionalSizeLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional · up to 5 MB'**
+  String get receiptOptionalSizeLimit;
+
+  /// No description provided for @undoReceiptRemoval.
+  ///
+  /// In en, this message translates to:
+  /// **'Undo'**
+  String get undoReceiptRemoval;
+
+  /// No description provided for @addReceipt.
+  ///
+  /// In en, this message translates to:
+  /// **'Add receipt'**
+  String get addReceipt;
+
+  /// No description provided for @replaceReceipt.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace receipt'**
+  String get replaceReceipt;
+
+  /// No description provided for @removeReceipt.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove receipt'**
+  String get removeReceipt;
+
+  /// No description provided for @takeReceiptPhoto.
+  ///
+  /// In en, this message translates to:
+  /// **'Take receipt photo'**
+  String get takeReceiptPhoto;
+
+  /// No description provided for @chooseReceiptImage.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose image'**
+  String get chooseReceiptImage;
+
+  /// No description provided for @chooseReceiptPdf.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose PDF'**
+  String get chooseReceiptPdf;
+
+  /// No description provided for @viewReceipt.
+  ///
+  /// In en, this message translates to:
+  /// **'View receipt'**
+  String get viewReceipt;
+
+  /// No description provided for @receiptWillBeRemoved.
+  ///
+  /// In en, this message translates to:
+  /// **'Receipt will be removed when you save'**
+  String get receiptWillBeRemoved;
+
+  /// No description provided for @receiptUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'This receipt is not available on this device. Restore it from an encrypted HisaabMate backup or add it again.'**
+  String get receiptUnavailable;
+
+  /// No description provided for @receiptFileTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'Receipt files must be 5 MB or smaller.'**
+  String get receiptFileTooLarge;
+
+  /// No description provided for @receiptImageTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'This image could not be reduced to 5 MB while keeping it readable. Try another photo.'**
+  String get receiptImageTooLarge;
+
+  /// No description provided for @receiptInvalidFile.
+  ///
+  /// In en, this message translates to:
+  /// **'This receipt file is invalid or unsupported.'**
+  String get receiptInvalidFile;
+
+  /// No description provided for @receiptPreviewFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'This receipt could not be opened. It may be damaged or password-protected.'**
+  String get receiptPreviewFailed;
+
+  /// No description provided for @receiptAttachmentFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The record was saved, but its receipt could not be attached. You can add it from the record details.'**
+  String get receiptAttachmentFailed;
+
+  /// No description provided for @receiptExportFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The receipt backup could not be prepared. Check available device storage and try again.'**
+  String get receiptExportFailed;
+
+  /// No description provided for @receiptBackupIssue.
+  ///
+  /// In en, this message translates to:
+  /// **'A receipt file is missing or invalid. Check the attachment and try again.'**
+  String get receiptBackupIssue;
 
   /// No description provided for @changePhoto.
   ///
@@ -4445,13 +4703,13 @@ abstract class AppLocalizations {
   /// No description provided for @termsOfServiceContent.
   ///
   /// In en, this message translates to:
-  /// **'HisaabMate helps you record personal financial information. It does not provide financial, legal, or tax advice and does not process payments. You are responsible for verifying your records and decisions.'**
+  /// **'HisaabMate helps you record personal financial information. It does not provide financial, legal, or tax advice, process payments, or verify receipt files. You are responsible for checking your records and sharing receipts carefully.'**
   String get termsOfServiceContent;
 
   /// No description provided for @privacyPolicyContent.
   ///
   /// In en, this message translates to:
-  /// **'HisaabMate stores your ledger records, expenses, contact details, UPI IDs, and profile photos locally on your device. We do not collect or transmit this data to our servers. If you export or share a backup, the receiving app or person may access it. See the full privacy policy for details.'**
+  /// **'HisaabMate stores your ledger records, expenses, receipt attachments, contact details, UPI IDs, and profile photos locally on your device. Receipt files are excluded from automatic device backups and are included in password-encrypted app exports. We do not send them to our servers. See the full privacy policy for details.'**
   String get privacyPolicyContent;
 
   /// No description provided for @developedBy.
@@ -5696,6 +5954,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'मराठी'**
   String get marathi;
+
+  /// No description provided for @groupParticipation.
+  ///
+  /// In en, this message translates to:
+  /// **'Group participation'**
+  String get groupParticipation;
+
+  /// No description provided for @groupPayment.
+  ///
+  /// In en, this message translates to:
+  /// **'Group payment'**
+  String get groupPayment;
+
+  /// No description provided for @noPaymentNeeded.
+  ///
+  /// In en, this message translates to:
+  /// **'No payment needed'**
+  String get noPaymentNeeded;
+
+  /// No description provided for @paymentMethodReport.
+  ///
+  /// In en, this message translates to:
+  /// **'Method'**
+  String get paymentMethodReport;
+
+  /// No description provided for @manualPaymentReport.
+  ///
+  /// In en, this message translates to:
+  /// **'Manual'**
+  String get manualPaymentReport;
+
+  /// No description provided for @paymentReferenceReport.
+  ///
+  /// In en, this message translates to:
+  /// **'Reference'**
+  String get paymentReferenceReport;
+
+  /// No description provided for @groupHistoryBalanceNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Group participation and payment rows show history. Current group balances already include them, so they are not added to these totals.'**
+  String get groupHistoryBalanceNote;
 }
 
 class _AppLocalizationsDelegate

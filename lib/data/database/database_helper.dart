@@ -165,6 +165,11 @@ class DatabaseHelper {
       settlement_mode TEXT NOT NULL DEFAULT 'edge_ledger',
       settlement_route_mode TEXT NOT NULL DEFAULT 'optimized',
       settlement_mediator_contact_id INTEGER,
+      discount_mode TEXT NOT NULL DEFAULT 'amount',
+      discount_input INTEGER NOT NULL DEFAULT 0,
+      discount_amount_paise INTEGER NOT NULL DEFAULT 0,
+      checkout_payer_contact_id INTEGER,
+      checkout_payer_chosen INTEGER NOT NULL DEFAULT 0,
       generated_synced_at TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -193,6 +198,7 @@ class DatabaseHelper {
 
     await _createContactSettlementTables(db);
     await _createSplitSettlementTables(db);
+    await _createReceiptAttachmentsTable(db);
 
     // Create indexes
     await _createIndexes(db);
@@ -771,6 +777,48 @@ class DatabaseHelper {
       await _migrateSafeSplitsToObligations(db);
     }
 
+    if (oldVersion < 19) {
+      final splitColumns = await db.rawQuery(
+        'PRAGMA table_info(split_expenses)',
+      );
+      final names = splitColumns.map((column) => column['name']).toSet();
+      if (!names.contains('discount_mode')) {
+        await db.execute(
+          "ALTER TABLE split_expenses ADD COLUMN discount_mode TEXT NOT NULL DEFAULT 'amount'",
+        );
+      }
+      if (!names.contains('discount_input')) {
+        await db.execute(
+          'ALTER TABLE split_expenses ADD COLUMN discount_input INTEGER NOT NULL DEFAULT 0',
+        );
+      }
+      if (!names.contains('discount_amount_paise')) {
+        await db.execute(
+          'ALTER TABLE split_expenses ADD COLUMN discount_amount_paise INTEGER NOT NULL DEFAULT 0',
+        );
+      }
+      if (!names.contains('checkout_payer_contact_id')) {
+        await db.execute(
+          'ALTER TABLE split_expenses ADD COLUMN checkout_payer_contact_id INTEGER',
+        );
+      }
+      if (!names.contains('checkout_payer_chosen')) {
+        await db.execute(
+          'ALTER TABLE split_expenses ADD COLUMN checkout_payer_chosen INTEGER NOT NULL DEFAULT 0',
+        );
+      }
+      final billColumns = await db.rawQuery('PRAGMA table_info(split_bills)');
+      if (!billColumns.any((column) => column['name'] == 'kind')) {
+        await db.execute(
+          "ALTER TABLE split_bills ADD COLUMN kind TEXT NOT NULL DEFAULT 'item'",
+        );
+      }
+    }
+
+    if (oldVersion < 20) {
+      await _createReceiptAttachmentsTable(db);
+    }
+
     // Ensure all indexes exist (for any version upgrade)
     await _createIndexes(db);
     log('DatabaseHelper: Database upgrade completed');
@@ -933,11 +981,22 @@ class DatabaseHelper {
     await _createSplitSettlementTables(db);
     await db.transaction((txn) async {
       for (final table in [
-        'split_review_audit', 'contact_settlement_effects',
-        'split_payment_events', 'split_obligations', 'contact_settlements',
-        'split_bill_shares', 'split_bills', 'split_participants',
-        'split_expenses', 'expenses', 'transactions', 'contacts',
-        'udhari_items', 'udhari_quantities', 'shared_spend_purposes',
+        'receipt_attachments',
+        'split_review_audit',
+        'contact_settlement_effects',
+        'split_payment_events',
+        'split_obligations',
+        'contact_settlements',
+        'split_bill_shares',
+        'split_bills',
+        'split_participants',
+        'split_expenses',
+        'expenses',
+        'transactions',
+        'contacts',
+        'udhari_items',
+        'udhari_quantities',
+        'shared_spend_purposes',
       ]) {
         await txn.delete(table);
       }
@@ -1021,6 +1080,7 @@ class DatabaseHelper {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         split_id INTEGER NOT NULL,
         title TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'item',
         amount REAL NOT NULL,
         paid_by_user INTEGER NOT NULL DEFAULT 0,
         paid_by_contact_id INTEGER,
@@ -1139,6 +1199,41 @@ class DatabaseHelper {
     );
     await db.execute(
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_split_payment_reversal ON split_payment_events(reverses_event_id) WHERE reverses_event_id IS NOT NULL',
+    );
+  }
+
+  Future<void> _createReceiptAttachmentsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS receipt_attachments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        expense_id INTEGER UNIQUE,
+        transaction_id INTEGER UNIQUE,
+        split_id INTEGER UNIQUE,
+        display_name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        relative_path TEXT NOT NULL UNIQUE,
+        byte_size INTEGER NOT NULL CHECK(byte_size > 0 AND byte_size <= 5242880),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK(
+          (expense_id IS NOT NULL) +
+          (transaction_id IS NOT NULL) +
+          (split_id IS NOT NULL) = 1
+        ),
+        CHECK(mime_type IN ('image/jpeg', 'application/pdf')),
+        FOREIGN KEY (expense_id) REFERENCES expenses(id) ON DELETE CASCADE,
+        FOREIGN KEY (transaction_id) REFERENCES transactions(id) ON DELETE CASCADE,
+        FOREIGN KEY (split_id) REFERENCES split_expenses(id) ON DELETE CASCADE
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_receipt_attachments_expense ON receipt_attachments(expense_id)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_receipt_attachments_transaction ON receipt_attachments(transaction_id)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_receipt_attachments_split ON receipt_attachments(split_id)',
     );
   }
 

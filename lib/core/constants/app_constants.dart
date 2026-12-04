@@ -7,7 +7,7 @@ class AppConstants {
 
   // Database
   static const String dbName = 'borrow_ledger.db';
-  static const int dbVersion = 18; // Directed group settlement ledger
+  static const int dbVersion = 20; // Optional receipt attachments
 
   // Storage Keys
   static const String themeKey = 'theme_mode';

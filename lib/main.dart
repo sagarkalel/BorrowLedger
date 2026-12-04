@@ -1,13 +1,19 @@
+import 'dart:developer' as developer;
+import 'dart:io';
+
 import 'package:borrow_ledger/l10n/app_localizations.dart';
 import 'package:borrow_ledger/presentation/cubit/borrow_lend_cubit.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import 'core/theme/app_theme.dart';
 import 'core/services/app_info_service.dart';
 import 'core/services/app_lock_discovery_service.dart';
 import 'core/services/app_lock_service.dart';
+import 'core/services/receipt_attachment_service.dart';
 import 'data/repositories/contact_repository.dart';
 import 'data/repositories/expense_repository.dart';
 import 'data/repositories/split_repository.dart';
@@ -26,6 +32,39 @@ void main() async {
   await AppInfoService.initialize();
   await AppLockService.instance.initialize();
   await AppLockDiscoveryService.instance.initialize();
+  try {
+    await ReceiptAttachmentService.instance.cleanupOrphanedFiles();
+  } catch (error, stackTrace) {
+    developer.log(
+      'Receipt file cleanup failed; the app will continue.',
+      error: error,
+      stackTrace: stackTrace,
+    );
+  }
+  try {
+    final temporaryDirectory = await getTemporaryDirectory();
+    const stalePrefixes = [
+      'borrowledger_backup_',
+      'borrowledger_import_',
+      'borrowledger_import_source_',
+      'borrowledger_receipt_import_',
+      'borrowledger_avatar_import_',
+    ];
+    await for (final entity in temporaryDirectory.list()) {
+      if (!stalePrefixes.any(
+        (prefix) => p.basename(entity.path).startsWith(prefix),
+      )) {
+        continue;
+      }
+      await entity.delete(recursive: entity is Directory);
+    }
+  } catch (error, stackTrace) {
+    developer.log(
+      'Temporary backup cleanup failed; the app will continue.',
+      error: error,
+      stackTrace: stackTrace,
+    );
+  }
   runApp(const BorrowLedgerApp());
 }
 

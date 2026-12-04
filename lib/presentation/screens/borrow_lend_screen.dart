@@ -4,8 +4,10 @@ import 'dart:developer';
 import 'package:borrow_ledger/core/constants/app_functions.dart';
 import 'package:borrow_ledger/core/services/share_message_builder.dart';
 import 'package:borrow_ledger/core/utils/pdf_report_theme.dart';
+import 'package:borrow_ledger/core/utils/pdf_report_text.dart';
 import 'package:borrow_ledger/core/utils/currency_formatter.dart';
 import 'package:borrow_ledger/core/utils/shared_expense_mode.dart';
+import 'package:borrow_ledger/core/utils/statement_export_activity.dart';
 import 'package:borrow_ledger/core/utils/transaction_sort_option.dart';
 import 'package:borrow_ledger/l10n/app_localizations.dart';
 import 'package:borrow_ledger/presentation/widgets/add_transaction_menu.dart';
@@ -68,8 +70,6 @@ class MergedBorrowLendScreen extends StatefulWidget {
 
 class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
     with AutomaticKeepAliveClientMixin, SingleTickerProviderStateMixin {
-  static const String _splitHistoryDescriptionPrefix = 'Split history: ';
-
   @override
   bool get wantKeepAlive => true;
 
@@ -496,26 +496,18 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
       final query = _viewMode == BorrowLendViewMode.contacts
           ? null
           : state.searchQuery?.trim();
-      final activities = await transactionRepo
-          .getLedgerActivityItemsByDateRange(
-            range.start,
-            range.end,
-            category: category,
-            type: type,
-            searchQuery: query,
-          );
-      final openingBalance = await transactionRepo
-          .getLedgerOpeningBalanceBefore(
-            range.start,
-            category: category,
-            type: type,
-            searchQuery: query,
-          );
+      final snapshot = await transactionRepo.getLedgerStatementSnapshot(
+        range.start,
+        range.end,
+        category: category,
+        type: type,
+        searchQuery: query,
+      );
       final file = await _createLedgerStatementPdf(
         range: range,
         ownerName: ownerName,
-        activities: activities,
-        openingBalance: openingBalance,
+        activities: snapshot.activities,
+        openingBalance: snapshot.openingBalance,
         state: state,
       );
 
@@ -677,54 +669,89 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
   }) async {
     final tr = AppLocalizations.of(context)!;
     final periodActivities = activities;
-    final periodLent = _ledgerSumByType(
+    final periodLentPaise = StatementExportActivity.sumByTypePaise(
       periodActivities,
       AppConstants.typeLend,
     );
-    final periodBorrowed = _ledgerSumByType(
+    final periodBorrowedPaise = StatementExportActivity.sumByTypePaise(
       periodActivities,
       AppConstants.typeBorrow,
     );
-    final closingBalance = openingBalance + periodLent - periodBorrowed;
+    final periodLent = periodLentPaise / 100;
+    final periodBorrowed = periodBorrowedPaise / 100;
+    final closingBalance =
+        ((openingBalance * 100).round() +
+            periodLentPaise -
+            periodBorrowedPaise) /
+        100;
     final generatedAt = DateTime.now();
     final pdfTheme = await PdfReportTheme.load();
     final pdf = pw.Document();
+    final header = await _ledgerStatementHeader(
+      ownerName: ownerName,
+      range: range,
+      filterLabel: _ledgerFilterLabel(state, tr),
+      generatedAt: generatedAt,
+      tr: tr,
+    );
+    final summary = await _ledgerSummaryGrid(
+      openingBalance: openingBalance,
+      periodLent: periodLent,
+      periodBorrowed: periodBorrowed,
+      closingBalance: closingBalance,
+      ownerName: ownerName,
+      tr: tr,
+    );
+    final table = periodActivities.isEmpty
+        ? null
+        : await _ledgerTransactionTable(periodActivities, ownerName, tr);
+    final activityHeading = await PdfReportText.build(
+      '${tr.transactions} (${periodActivities.length})',
+      width: 530,
+      fontSize: 14,
+      bold: true,
+    );
+    final emptyMessage = await PdfReportText.build(
+      tr.noTransactionsInDateRange,
+      width: 500,
+    );
+    final hasGroupHistory = periodActivities.any(
+      (item) =>
+          item.transaction != null &&
+          StatementExportActivity.isInformationalGroupRow(item.transaction!),
+    );
+    final groupHistoryNote = hasGroupHistory
+        ? await PdfReportText.build(
+            tr.groupHistoryBalanceNote,
+            width: 530,
+            fontSize: 9,
+          )
+        : null;
 
     pdf.addPage(
       pw.MultiPage(
+        maxPages: 500,
         pageTheme: _ledgerPageTheme(pdfTheme),
         build: (context) => [
-          _ledgerStatementHeader(
-            ownerName: ownerName,
-            range: range,
-            filterLabel: _ledgerFilterLabel(state, tr),
-            generatedAt: generatedAt,
-            tr: tr,
-          ),
+          header,
           pw.SizedBox(height: 16),
-          _ledgerSummaryGrid(
-            openingBalance: openingBalance,
-            periodLent: periodLent,
-            periodBorrowed: periodBorrowed,
-            closingBalance: closingBalance,
-            ownerName: ownerName,
-            tr: tr,
-          ),
+          summary,
           pw.SizedBox(height: 18),
-          pw.Text(
-            '${tr.transactions} (${periodActivities.length})',
-            style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold),
-          ),
+          activityHeading,
           pw.SizedBox(height: 8),
           if (periodActivities.isEmpty)
             pw.Container(
               width: double.infinity,
               padding: const pw.EdgeInsets.all(14),
               decoration: _ledgerBoxDecoration(PdfColors.grey200),
-              child: pw.Text(tr.noTransactionsInDateRange),
+              child: emptyMessage,
             )
           else
-            _ledgerTransactionTable(periodActivities, ownerName, tr),
+            table!,
+          if (groupHistoryNote != null) ...[
+            pw.SizedBox(height: 8),
+            groupHistoryNote,
+          ],
         ],
       ),
     );
@@ -740,13 +767,13 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
     return file;
   }
 
-  pw.Widget _ledgerStatementHeader({
+  Future<pw.Widget> _ledgerStatementHeader({
     required String ownerName,
     required DateTimeRange range,
     required String filterLabel,
     required DateTime generatedAt,
     required AppLocalizations tr,
-  }) {
+  }) async {
     return pw.Container(
       width: double.infinity,
       padding: const pw.EdgeInsets.only(bottom: 14),
@@ -760,20 +787,18 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
             child: pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
-                pw.Text(
+                await PdfReportText.build(
                   tr.borrowLedgerFullStatement,
-                  style: pw.TextStyle(
-                    fontSize: 24,
-                    fontWeight: pw.FontWeight.bold,
-                  ),
+                  width: 290,
+                  fontSize: 24,
+                  bold: true,
                 ),
                 pw.SizedBox(height: 10),
-                pw.Text(
+                await PdfReportText.build(
                   'HisaabMate',
-                  style: pw.TextStyle(
-                    fontSize: 13,
-                    fontWeight: pw.FontWeight.bold,
-                  ),
+                  width: 290,
+                  fontSize: 13,
+                  bold: true,
                 ),
               ],
             ),
@@ -784,16 +809,29 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
             child: pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.end,
               children: [
-                pw.Text('${tr.generatedBy}: $ownerName'),
-                pw.SizedBox(height: 3),
-                pw.Text('${tr.generatedOn}: ${_formatDateTime(generatedAt)}'),
-                pw.SizedBox(height: 3),
-                pw.Text(
-                  '${tr.period}: ${_formatDate(range.start)} - ${_formatDate(range.end)}',
-                  textAlign: pw.TextAlign.right,
+                await PdfReportText.build(
+                  '${tr.generatedBy}: $ownerName',
+                  width: 220,
+                  alignRight: true,
                 ),
                 pw.SizedBox(height: 3),
-                pw.Text('${tr.filter}: $filterLabel'),
+                await PdfReportText.build(
+                  '${tr.generatedOn}: ${_formatDateTime(generatedAt)}',
+                  width: 220,
+                  alignRight: true,
+                ),
+                pw.SizedBox(height: 3),
+                await PdfReportText.build(
+                  '${tr.period}: ${_formatDate(range.start)} - ${_formatDate(range.end)}',
+                  width: 220,
+                  alignRight: true,
+                ),
+                pw.SizedBox(height: 3),
+                await PdfReportText.build(
+                  '${tr.filter}: $filterLabel',
+                  width: 220,
+                  alignRight: true,
+                ),
               ],
             ),
           ),
@@ -802,7 +840,7 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
     );
   }
 
-  pw.Widget _ledgerSummaryGrid({
+  Future<pw.Widget> _ledgerSummaryGrid({
     required double openingBalance,
     required double periodLent,
     required double periodBorrowed,
@@ -810,14 +848,14 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
     required String ownerName,
     required AppLocalizations tr,
   }) {
-    return pw.TableHelper.fromTextArray(
+    return PdfReportTable.build(
       headers: [
         tr.opening,
         tr.ownerGave(ownerName),
         tr.ownerGot(ownerName),
         tr.closing,
       ],
-      data: [
+      rows: [
         [
           _ledgerMoney(openingBalance),
           _ledgerMoney(periodLent),
@@ -825,20 +863,19 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
           _ledgerMoney(closingBalance),
         ],
       ],
-      border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.5),
-      headerStyle: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold),
-      cellStyle: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold),
-      headerDecoration: const pw.BoxDecoration(color: PdfColors.grey100),
-      cellAlignment: pw.Alignment.center,
+      widths: const [134, 134, 134, 134],
+      detailsColumn: 0,
+      cellFontSize: 12,
+      boldCells: true,
     );
   }
 
-  pw.Widget _ledgerTransactionTable(
+  Future<pw.Widget> _ledgerTransactionTable(
     List<ContactActivityItem> activities,
     String ownerName,
     AppLocalizations tr,
   ) {
-    return pw.TableHelper.fromTextArray(
+    return PdfReportTable.build(
       headers: [
         tr.date,
         tr.contact,
@@ -847,7 +884,7 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
         tr.details,
         tr.amount,
       ],
-      data: activities.map((item) {
+      rows: activities.map((item) {
         if (item.kind == ContactActivityKind.settlement) {
           final settlement = item.settlement!;
           return [
@@ -866,25 +903,28 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
 
         final transaction = item.transaction!;
         final isSplitHistory = _isSplitHistoryOnly(transaction);
+        final isGroupPayment = StatementExportActivity.isGroupPayment(
+          transaction,
+        );
         return [
           _formatDate(transaction.date),
           transaction.contactName ?? '-',
           isSplitHistory
-              ? tr.settledBadge
+              ? tr.groupParticipation
+              : isGroupPayment
+              ? tr.groupPayment
               : transaction.type == AppConstants.typeLend
               ? tr.ownerGave(ownerName)
               : tr.ownerGot(ownerName),
           _ledgerCategoryLabel(transaction.category, tr),
-          _pdfSafeText(
-            _ledgerTransactionDetails(
-              transaction,
-              ownerName,
-              tr,
-              moneyFormatter: _ledgerMoney,
-            ),
+          _ledgerTransactionDetails(
+            transaction,
+            ownerName,
+            tr,
+            moneyFormatter: _ledgerMoney,
           ),
-          isSplitHistory
-              ? tr.settled
+          isSplitHistory || isGroupPayment
+              ? '-'
               : _ledgerMoney(
                   transaction.type == AppConstants.typeLend
                       ? transaction.amount
@@ -892,29 +932,8 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
                 ),
         ];
       }).toList(),
-      border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.5),
-      headerStyle: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold),
-      cellStyle: const pw.TextStyle(fontSize: 7),
-      headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
-      rowDecoration: const pw.BoxDecoration(color: PdfColors.white),
-      oddRowDecoration: const pw.BoxDecoration(color: PdfColors.white),
-      headerAlignment: pw.Alignment.centerLeft,
-      cellAlignment: pw.Alignment.centerLeft,
-      cellAlignments: const {
-        0: pw.Alignment.centerLeft,
-        1: pw.Alignment.centerLeft,
-        2: pw.Alignment.centerLeft,
-        3: pw.Alignment.centerLeft,
-        4: pw.Alignment.centerLeft,
-        5: pw.Alignment.centerRight,
-      },
-      columnWidths: const {
-        0: pw.FixedColumnWidth(54),
-        1: pw.FixedColumnWidth(74),
-        2: pw.FixedColumnWidth(50),
-        3: pw.FixedColumnWidth(44),
-        5: pw.FixedColumnWidth(62),
-      },
+      widths: const [56, 76, 68, 56, 212, 68],
+      detailsColumn: 4,
     );
   }
 
@@ -938,34 +957,8 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
     );
   }
 
-  double _ledgerSumByType(List<ContactActivityItem> activities, String type) {
-    return activities.fold<double>(0, (sum, item) {
-      if (item.kind == ContactActivityKind.settlement) {
-        final settlement = item.settlement!;
-        if (settlement.isNoCash) return sum;
-        if (type == AppConstants.typeBorrow && settlement.isReceive) {
-          return sum + settlement.netAmount;
-        }
-        if (type == AppConstants.typeLend && settlement.isPay) {
-          return sum + settlement.netAmount;
-        }
-        return sum;
-      }
-
-      final transaction = item.transaction!;
-      if (_isSplitHistoryOnly(transaction) || transaction.type != type) {
-        return sum;
-      }
-      return sum + transaction.amount;
-    });
-  }
-
   bool _isSplitHistoryOnly(TransactionModel transaction) {
-    return transaction.category == AppConstants.categorySplit &&
-        transaction.isSettlement &&
-        transaction.sourceType == AppConstants.sourceTypeSplit &&
-        transaction.description?.startsWith(_splitHistoryDescriptionPrefix) ==
-            true;
+    return StatementExportActivity.isGroupParticipation(transaction);
   }
 
   String _ledgerFilterLabel(BorrowLendState state, AppLocalizations tr) {
@@ -1028,10 +1021,12 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
     final formatMoney =
         moneyFormatter ?? (double amount) => CurrencyFormatter.format(amount);
     if (_isSplitHistoryOnly(transaction)) {
-      final splitTitle = transaction.description
-          ?.replaceFirst(_splitHistoryDescriptionPrefix, '')
-          .trim();
-      return splitTitle?.isNotEmpty == true ? splitTitle! : tr.split;
+      final splitTitle = StatementExportActivity.groupTitle(transaction);
+      return splitTitle.isNotEmpty ? splitTitle : tr.split;
+    }
+    if (StatementExportActivity.isGroupPayment(transaction)) {
+      final title = StatementExportActivity.groupTitle(transaction);
+      return '${title.isEmpty ? tr.groupPayment : title} | ${tr.paid} ${formatMoney(transaction.amount)}';
     }
     if (transaction.isSettlement) return tr.settlement;
     if (transaction.category == AppConstants.categorySharedSpend) {
@@ -1074,30 +1069,37 @@ class _MergedBorrowLendScreenState extends State<MergedBorrowLendScreen>
         transaction.itemName!.trim(),
       if (transaction.quantity?.trim().isNotEmpty == true)
         transaction.quantity!.trim(),
+      if (transaction.expectedDate != null)
+        '${tr.expectedReturn}: ${_formatDate(transaction.expectedDate!)}',
     ];
     return parts.isEmpty ? '-' : parts.join(' | ');
   }
 
   String _ledgerMoney(double amount) {
-    return CurrencyFormatter.format(amount, symbol: 'Rs');
+    return CurrencyFormatter.format(amount);
   }
-
-  String _pdfSafeText(String value) => value.replaceAll('₹', 'Rs');
 
   String _ledgerSettlementAmountText(
     ContactSettlementModel settlement,
     AppLocalizations tr,
   ) {
-    if (settlement.isNoCash) return tr.settled;
+    if (!StatementExportActivity.hasCashSettlement(settlement)) {
+      return tr.settled;
+    }
     return _ledgerMoney(
       settlement.isReceive ? -settlement.netAmount : settlement.netAmount,
     );
   }
 
-  String _formatDate(DateTime date) => DateFormat('dd MMM yyyy').format(date);
+  String _formatDate(DateTime date) => DateFormat(
+    'dd MMM yyyy',
+    Localizations.localeOf(context).languageCode,
+  ).format(date);
 
-  String _formatDateTime(DateTime date) =>
-      DateFormat('dd MMM yyyy, hh:mm a').format(date);
+  String _formatDateTime(DateTime date) => DateFormat(
+    'dd MMM yyyy, hh:mm a',
+    Localizations.localeOf(context).languageCode,
+  ).format(date);
 
   DateTime _endOfDay(DateTime date) {
     return DateTime(date.year, date.month, date.day, 23, 59, 59, 999);
@@ -1951,7 +1953,7 @@ String _settlementBreakdownText(
     parts.add('${tr.splitBalance} ${formatMoney(settlement.splitCleared)}');
   }
   if (parts.isEmpty) return '';
-  return '${tr.clearedBreakdown}: ${parts.join(' • ')}';
+  return '${tr.clearedBreakdown}: ${parts.join(', ')}';
 }
 
 String _settlementStatementDetails(
@@ -1959,11 +1961,14 @@ String _settlementStatementDetails(
   AppLocalizations tr, {
   String Function(double amount)? moneyFormatter,
 }) {
-  final main = _settlementNetText(
-    settlement,
-    tr,
-    moneyFormatter: moneyFormatter,
-  );
+  final formatMoney = moneyFormatter ?? CurrencyFormatter.format;
+  final amount = formatMoney(settlement.netAmount);
+  final contactName = settlement.contactName ?? tr.unknown;
+  final main = !StatementExportActivity.hasCashSettlement(settlement)
+      ? tr.noCashPaymentNeeded
+      : settlement.isReceive
+      ? tr.contactPaysYou(contactName, amount)
+      : tr.youPayContact(contactName, amount);
   final breakdown = _settlementBreakdownText(
     settlement,
     tr,
@@ -1973,6 +1978,12 @@ String _settlementStatementDetails(
     main,
     if (breakdown.isNotEmpty) breakdown,
     if (settlement.offsetAmount > 0.01) tr.balancesClearedTogetherReportNote,
+    if (StatementExportActivity.hasCashSettlement(settlement))
+      '${tr.paymentMethodReport}: ${settlement.settlementMethod == AppConstants.settlementMethodUpi ? tr.upi : tr.manualPaymentReport}',
+    if (settlement.paymentReference?.trim().isNotEmpty == true)
+      '${tr.paymentReferenceReport}: ${settlement.paymentReference!.trim()}',
+    if (settlement.note?.trim().isNotEmpty == true)
+      '${tr.note}: ${settlement.note!.trim()}',
   ];
   return parts.join(' | ');
 }

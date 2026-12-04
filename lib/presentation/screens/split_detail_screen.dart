@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:borrow_ledger/core/constants/app_functions.dart';
@@ -7,8 +8,10 @@ import 'package:borrow_ledger/core/services/share_message_builder.dart';
 import 'package:borrow_ledger/core/utils/split_settlement_calculator.dart';
 import 'package:borrow_ledger/core/utils/currency_formatter.dart';
 import 'package:borrow_ledger/core/utils/split_bill_allocation.dart';
+import 'package:borrow_ledger/core/utils/split_receipt_breakdown.dart';
 import 'package:borrow_ledger/core/utils/split_obligation_calculator.dart';
 import 'package:borrow_ledger/data/models/split_model.dart';
+import 'package:borrow_ledger/data/models/receipt_attachment_model.dart';
 import 'package:borrow_ledger/l10n/app_localizations.dart';
 import 'package:borrow_ledger/presentation/widgets/app_dialog_components.dart';
 import 'package:borrow_ledger/presentation/widgets/app_loading_state.dart';
@@ -16,14 +19,19 @@ import 'package:borrow_ledger/presentation/widgets/app_list_avatar.dart';
 import 'package:borrow_ledger/presentation/widgets/app_pill_badge.dart';
 import 'package:borrow_ledger/presentation/widgets/custom_text_field.dart';
 import 'package:borrow_ledger/presentation/widgets/delete_split_expense_dialog.dart';
+import 'package:borrow_ledger/presentation/screens/add_split_screen.dart';
 import 'package:borrow_ledger/presentation/widgets/share_name_prompt.dart';
 import 'package:borrow_ledger/presentation/widgets/split_user_share_summary.dart';
+import 'package:borrow_ledger/presentation/widgets/split_receipt_share_breakdown.dart';
+import 'package:borrow_ledger/presentation/widgets/receipt_attachment_section.dart';
 import 'package:borrow_ledger/presentation/widgets/settle_txn_dialog_with_partial_payment.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/constants/app_constants.dart';
@@ -42,6 +50,25 @@ class _SettlementRouteStep {
     required this.amount,
   });
 }
+
+typedef _InvoiceBillLayout = ({
+  double mainHeight,
+  int mainShareCount,
+  List<double> continuationHeights,
+});
+
+typedef _InvoicePersonLine = ({
+  String name,
+  String share,
+  List<String> details,
+  String? inlinePayment,
+});
+
+typedef _InvoicePaymentLine = ({
+  String direction,
+  String amount,
+  String? progress,
+});
 
 class SplitDetailScreen extends StatefulWidget {
   final int splitId;
@@ -138,6 +165,11 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
         elevation: 0,
         actions: [
           IconButton(
+            icon: const Icon(Icons.edit_outlined),
+            tooltip: tr.editSplitExpense,
+            onPressed: _openEdit,
+          ),
+          IconButton(
             icon: const Icon(Icons.share_rounded),
             tooltip: tr.share,
             onPressed: _shareSplitInvoice,
@@ -162,9 +194,17 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
                     // Financial summary card (compact version)
                     _buildFinancialSummaryCard(split, participants),
                     const SizedBox(height: 8),
+                    ReceiptAttachmentSection(
+                      ownerType: ReceiptAttachmentOwnerType.split,
+                      ownerId: split.id,
+                    ),
 
                     if (_billsForDisplay(split, participants).isNotEmpty) ...[
                       _buildBillsCard(split, participants, isDark),
+                      const SizedBox(height: 8),
+                    ],
+                    if (_hasReceiptAdjustments(split)) ...[
+                      _buildReceiptBreakdown(split),
                       const SizedBox(height: 8),
                     ],
 
@@ -371,6 +411,11 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
         title: Text(tr.splitDetails),
         actions: [
           IconButton(
+            icon: const Icon(Icons.edit_outlined),
+            tooltip: tr.editSplitExpense,
+            onPressed: _openEdit,
+          ),
+          IconButton(
             icon: const Icon(Icons.share_rounded),
             tooltip: tr.share,
             onPressed: _shareSplitInvoice,
@@ -390,9 +435,17 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
             ),
             const SizedBox(height: 8),
             if (!review) _buildFinancialSummaryCard(split, participants),
+            ReceiptAttachmentSection(
+              ownerType: ReceiptAttachmentOwnerType.split,
+              ownerId: split.id,
+            ),
             if (_billsForDisplay(split, participants).isNotEmpty) ...[
               const SizedBox(height: 8),
               _buildBillsCard(split, participants, isDark),
+            ],
+            if (_hasReceiptAdjustments(split)) ...[
+              const SizedBox(height: 8),
+              _buildReceiptBreakdown(split),
             ],
             const SizedBox(height: 12),
             if (review)
@@ -878,9 +931,7 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
                           ),
                           const SizedBox(width: 4),
                           Text(
-                            DateFormat(
-                              'dd MMM yyyy, hh:mm a',
-                            ).format(split.date),
+                            _invoiceDate(split.date),
                             style: TextStyle(
                               color: colorScheme.onSurfaceVariant,
                               fontSize: 11,
@@ -1117,6 +1168,71 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     );
   }
 
+  SplitBillModel? _gstBill(SplitExpenseModel split) =>
+      (split.bills ?? const <SplitBillModel>[])
+          .where((bill) => bill.kind == SplitBillModel.gstKind)
+          .firstOrNull;
+
+  bool _hasReceiptAdjustments(SplitExpenseModel split) =>
+      split.discountAmountPaise > 0 || _gstBill(split) != null;
+
+  Widget _buildReceiptBreakdown(SplitExpenseModel split) {
+    final tr = AppLocalizations.of(context)!;
+    final participants = split.participants ?? const <SplitParticipantModel>[];
+    final breakdown = SplitReceiptBreakdown.fromReceipt(
+      split,
+      split.bills ?? const <SplitBillModel>[],
+      participants,
+    );
+    final subtotal = (split.bills ?? const <SplitBillModel>[])
+        .where((bill) => bill.kind != SplitBillModel.gstKind)
+        .fold<double>(0, (sum, bill) => sum + bill.amount);
+    final gst = _gstBill(split)?.amount ?? 0;
+    Widget row(String label, String amount, {bool bold = false}) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: bold ? const TextStyle(fontWeight: FontWeight.w800) : null,
+            ),
+          ),
+          Text(
+            amount,
+            style: bold ? const TextStyle(fontWeight: FontWeight.w800) : null,
+          ),
+        ],
+      ),
+    );
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          children: [
+            row(tr.billsTotal, _money(subtotal)),
+            if (split.discountAmountPaise > 0)
+              row(
+                tr.discountAmount,
+                '-${_money(split.discountAmountPaise / 100)}',
+              ),
+            if (gst > 0) row(tr.gstAmount, _money(gst)),
+            const Divider(height: 10),
+            row(tr.totalAmount, _money(split.totalAmount), bold: true),
+            if (breakdown != null)
+              SplitReceiptShareBreakdown(
+                rows: breakdown,
+                participantNames: {
+                  for (final person in participants)
+                    person.contactId: person.contactName ?? tr.unknown,
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildBillsCard(
     SplitExpenseModel split,
     List<SplitParticipantModel> participants,
@@ -1125,6 +1241,7 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     final tr = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
     final bills = _billsForDisplay(split, participants);
+    final billsTotal = bills.fold<double>(0, (sum, bill) => sum + bill.amount);
 
     return Card(
       margin: EdgeInsets.zero,
@@ -1162,7 +1279,7 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
                   ),
                 ),
                 AppPillBadge(
-                  label: CurrencyFormatter.format(split.totalAmount),
+                  label: CurrencyFormatter.format(billsTotal),
                   color: colorScheme.secondary,
                   fontSize: 10,
                   padding: const EdgeInsets.symmetric(
@@ -1199,7 +1316,22 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
                               color: colorScheme.onSurface,
                             ),
                           ),
-                          const SizedBox(height: 2),
+                          const SizedBox(height: 3),
+                          Text(
+                            bill.shares.isEmpty
+                                ? tr.shareDetailsNotRecorded
+                                : '${tr.splitAmong}: ${_billShareSummary(bill, participants, tr.you)}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: bill.shares.isEmpty
+                                  ? FontWeight.w500
+                                  : FontWeight.w700,
+                              color: bill.shares.isEmpty
+                                  ? colorScheme.onSurfaceVariant
+                                  : colorScheme.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
                           Row(
                             children: [
                               if (!bill.paidByUser &&
@@ -1230,10 +1362,10 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
                               ),
                             ],
                           ),
-                          if (bill.shares.isNotEmpty) ...[
-                            const SizedBox(height: 3),
+                          if (_hasDistinctBillDate(bill.date, split.date)) ...[
+                            const SizedBox(height: 2),
                             Text(
-                              _billShareSummary(bill, participants, tr.you),
+                              _invoiceDate(bill.date),
                               style: TextStyle(
                                 fontSize: 10.5,
                                 color: colorScheme.onSurfaceVariant,
@@ -1253,16 +1385,6 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
                             fontSize: 13,
                             fontWeight: FontWeight.w900,
                             color: colorScheme.onSurface,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          DateFormat(
-                            AppConstants.dateMonthFormat,
-                          ).format(bill.date),
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: colorScheme.onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -1482,7 +1604,11 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     List<SplitParticipantModel> participants,
   ) {
     final bills = split.bills ?? const <SplitBillModel>[];
-    if (bills.isNotEmpty) return bills;
+    if (bills.isNotEmpty) {
+      return bills
+          .where((bill) => bill.kind != SplitBillModel.gstKind)
+          .toList();
+    }
 
     final fallbackBills = <SplitBillModel>[];
     if (split.paidByUser > SplitSettlementCalculator.tolerance) {
@@ -2424,25 +2550,106 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     }
   }
 
-  Future<void> _shareSplitInvoice() async {
-    final split = _split;
-    if (split == null) return;
-
-    if (split.settlementMode == SplitExpenseModel.reviewRequiredSettlement) {
-      showFailureSnackbar(
+  Future<void> _openEdit() async {
+    final repository = context.read<SplitRepository>();
+    final latest = await repository.getSplitById(widget.splitId);
+    if (!mounted || latest == null) return;
+    if (await repository.canEditFinancials(widget.splitId)) {
+      if (!mounted) return;
+      final saved = await Navigator.push<bool>(
         context,
-        'This expense needs settlement review before an invoice can be shared.',
+        MaterialPageRoute(builder: (_) => AddSplitScreen(split: latest)),
       );
+      if (saved == true && mounted) await _loadSplit();
       return;
     }
+    if (!mounted) return;
+    final tr = AppLocalizations.of(context)!;
+    final title = TextEditingController(text: latest.title);
+    final description = TextEditingController(text: latest.description ?? '');
+    final formKey = GlobalKey<FormState>();
+    try {
+      final saved = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(tr.editSplitExpense),
+          content: Form(
+            key: formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(
+                  controller: title,
+                  decoration: InputDecoration(labelText: tr.titleRequired),
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? tr.pleaseEnterTitle
+                      : null,
+                ),
+                TextFormField(
+                  controller: description,
+                  decoration: InputDecoration(
+                    labelText: tr.descriptionOptional,
+                  ),
+                  maxLines: 3,
+                  maxLength: 200,
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(tr.cancel),
+            ),
+            FilledButton(
+              onPressed: () async {
+                if (!formKey.currentState!.validate()) return;
+                try {
+                  await repository.updateSplitMetadata(
+                    widget.splitId,
+                    title.text,
+                    description.text,
+                  );
+                  if (dialogContext.mounted) Navigator.pop(dialogContext, true);
+                } catch (error) {
+                  if (dialogContext.mounted) {
+                    showFailureSnackbar(dialogContext, error.toString());
+                  }
+                }
+              },
+              child: Text(tr.save),
+            ),
+          ],
+        ),
+      );
+      if (saved == true && mounted) {
+        await _loadSplit();
+        if (mounted) await context.read<SplitCubit>().loadSplits();
+      }
+    } finally {
+      title.dispose();
+      description.dispose();
+    }
+  }
 
+  Future<void> _shareSplitInvoice() async {
     final tr = AppLocalizations.of(context)!;
     var loadingShown = false;
 
     try {
       final ownerName = await ensureShareOwnerName(context);
-      if (ownerName == null) return;
-      if (!mounted) return;
+      if (ownerName == null || !mounted) return;
+      final split = await context.read<SplitRepository>().getSplitById(
+        widget.splitId,
+      );
+      if (split == null || !mounted) return;
+      if (split.settlementMode == SplitExpenseModel.reviewRequiredSettlement) {
+        showFailureSnackbar(
+          context,
+          'This expense needs settlement review before an invoice can be shared.',
+        );
+        return;
+      }
 
       loadingShown = true;
       showDialog(
@@ -2485,12 +2692,6 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
   ) async {
     final tr = AppLocalizations.of(context)!;
     final participants = split.participants ?? [];
-    final settlements = SplitSettlementCalculator.calculate(
-      split,
-      participants,
-      userName: ownerName,
-      unknownName: tr.unknown,
-    );
     final userShare = SplitSettlementCalculator.userShare(split, participants);
     final edgeLedger =
         split.settlementMode == SplitExpenseModel.edgeLedgerSettlement;
@@ -2500,37 +2701,386 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
         : SplitSettlementCalculator.userBalance(split, participants);
     final isSettled = split.status == AppConstants.statusSettled;
     final bills = _billsForDisplay(split, participants);
-    final routeSteps = _buildRouteSteps(
+    final receiptBreakdown = SplitReceiptBreakdown.fromReceipt(
       split,
+      split.bills ?? const <SplitBillModel>[],
       participants,
-      tr,
-      ignoreSettledPayments: isSettled,
-      userName: ownerName,
     );
     final width = 1080.0;
-    final rowHeight = 58.0;
+    final namesByParticipantId = {
+      for (final person in participants)
+        person.id: person.contactName ?? tr.unknown,
+    };
+    String paymentPartyName(int? id) =>
+        id == null ? ownerName : namesByParticipantId[id] ?? tr.unknown;
+    final legacyRouteEntries = edgeLedger
+        ? <SplitSettlementRouteEntry>[]
+        : SplitSettlementCalculator.calculateRouteEntries(
+            split,
+            isSettled
+                ? participants
+                      .map(
+                        (person) => person.copyWith(
+                          paid: 0,
+                          status: AppConstants.statusPending,
+                        ),
+                      )
+                      .toList()
+                : participants,
+            userName: ownerName,
+            unknownName: tr.unknown,
+          );
+    final paymentLines = <_InvoicePaymentLine>[];
+    if (edgeLedger) {
+      for (final obligation in obligations) {
+        final amountPaise = isSettled
+            ? obligation.amountPaise
+            : obligation.remainingPaise;
+        if (amountPaise <= 0) continue;
+        paymentLines.add((
+          direction:
+              '${paymentPartyName(obligation.fromParticipantId)} ${tr.toText} ${paymentPartyName(obligation.toParticipantId)}',
+          amount:
+              '${isSettled ? tr.settled : tr.remaining} ${_money(amountPaise / 100)}',
+          progress: !isSettled && obligation.paidPaise > 0
+              ? '${tr.settled} ${_money(obligation.paidPaise / 100)}'
+              : null,
+        ));
+      }
+    } else {
+      for (final step in legacyRouteEntries) {
+        if (step.amount <= SplitSettlementCalculator.tolerance) continue;
+        paymentLines.add((
+          direction: '${step.from.name} ${tr.toText} ${step.to.name}',
+          amount:
+              '${isSettled ? tr.settled : tr.remaining} ${_money(step.amount)}',
+          progress: null,
+        ));
+      }
+    }
+    final oneDirectPayment =
+        !isSettled &&
+        participants.length == 1 &&
+        split.settlementRouteMode != AppConstants.splitRouteMediator &&
+        paymentLines.length == 1 &&
+        (edgeLedger
+            ? obligations.where((route) => route.remainingPaise > 0).length ==
+                      1 &&
+                  obligations.any(
+                    (route) =>
+                        route.remainingPaise > 0 &&
+                        ((route.fromParticipantId == null &&
+                                route.toParticipantId ==
+                                    participants.single.id) ||
+                            (route.toParticipantId == null &&
+                                route.fromParticipantId ==
+                                    participants.single.id)),
+                  )
+            : legacyRouteEntries.length == 1 &&
+                  ((legacyRouteEntries.single.from.isUser &&
+                          legacyRouteEntries.single.to.participant?.contactId ==
+                              participants.single.contactId) ||
+                      (legacyRouteEntries.single.to.isUser &&
+                          legacyRouteEntries
+                                  .single
+                                  .from
+                                  .participant
+                                  ?.contactId ==
+                              participants.single.contactId)));
+    final titleHeight = math.max(
+      42.0,
+      _invoiceTextHeight(
+        split.title,
+        width: 480,
+        fontSize: 34,
+        fontWeight: FontWeight.w800,
+      ),
+    );
+    final invoiceHeadingHeight = math.max(
+      70.0,
+      _invoiceTextHeight(
+            tr.splitInvoice,
+            width: 650,
+            fontSize: 46,
+            fontWeight: FontWeight.w800,
+          ) +
+          15,
+    );
+    final generatedDate = DateFormat(
+      AppConstants.dateTimeFormat,
+      Localizations.localeOf(context).languageCode,
+    ).format(DateTime.now());
+    final footerHeight = math.max(
+      72.0,
+      math.max(
+            _invoiceTextHeight(
+              '${tr.generatedBy} $ownerName',
+              width: 430,
+              fontSize: 18,
+            ),
+            _invoiceTextHeight(generatedDate, width: 280, fontSize: 18),
+          ) +
+          40,
+    );
+    final billLayouts = [
+      for (final bill in bills)
+        _measureInvoiceBill(bill, split.date, participants, ownerName, tr),
+    ];
     final billTableHeight = bills.isEmpty
         ? 0.0
         : 42.0 +
-              bills.fold<double>(
+              billLayouts.fold<double>(
                 0,
-                (height, bill) => height + 50 + bill.shares.length * 19.0,
+                (height, layout) =>
+                    height +
+                    layout.mainHeight +
+                    layout.continuationHeights.fold<double>(
+                      0,
+                      (sum, row) => sum + row,
+                    ),
               );
-    final billsHeight = bills.isEmpty ? 0.0 : 88.0 + billTableHeight;
-    final routeTableHeight = routeSteps.isEmpty
+    final subtotal = bills.fold<double>(0, (sum, bill) => sum + bill.amount);
+    final gst = _gstBill(split)?.amount ?? 0;
+    final discountRate = split.discountMode == SplitExpenseModel.discountPercent
+        ? ' (${(split.discountInput / 100).toStringAsFixed(split.discountInput % 100 == 0 ? 0 : 2)}%)'
+        : '';
+    final adjustmentParts = <String>[
+      '${tr.receiptItems} ${_money(subtotal)}',
+      if (split.discountAmountPaise > 0)
+        '− ${tr.discountAmount}$discountRate ${_money(split.discountAmountPaise / 100)}',
+      if (gst > 0) '+ ${tr.gstAmount} ${_money(gst)}',
+    ];
+    final reconciles =
+        SplitBillAllocation.toPaise(subtotal) -
+            split.discountAmountPaise +
+            SplitBillAllocation.toPaise(gst) ==
+        SplitBillAllocation.toPaise(split.totalAmount);
+    final adjustmentText = _hasReceiptAdjustments(split)
+        ? reconciles
+              ? '${adjustmentParts.join(' ')} = ${tr.totalAmount} ${_money(split.totalAmount)}'
+              : [
+                  '${tr.receiptItems} ${_money(subtotal)}',
+                  if (split.discountAmountPaise > 0)
+                    '${tr.discountAmount}$discountRate −${_money(split.discountAmountPaise / 100)}',
+                  if (gst > 0) '${tr.gstAmount} ${_money(gst)}',
+                  '${tr.totalAmount} ${_money(split.totalAmount)}',
+                ].join('  •  ')
+        : '';
+    final adjustmentHeight = adjustmentText.isEmpty
         ? 0.0
-        : 42.0 + (routeSteps.length * 42.0);
-    final routeHeight = routeSteps.isEmpty ? 0.0 : 82.0 + routeTableHeight;
+        : math.max(
+            46.0,
+            _invoiceTextHeight(
+                  adjustmentText,
+                  width: 860,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ) +
+                22,
+          );
+    final breakdownByContact = {
+      for (final row in receiptBreakdown ?? <SplitPersonReceiptBreakdown>[])
+        row.contactId: row,
+    };
+    String? calculationFor(int? contactId) {
+      final row = breakdownByContact[contactId];
+      if (row == null) return null;
+      return [
+        '${tr.receiptItems} ${_money(row.itemsPaise / 100)}',
+        if (row.discountPaise > 0)
+          '− ${tr.discountAmount} ${_money(row.discountPaise / 100)}',
+        if (row.gstPaise > 0) '+ ${tr.gstAmount} ${_money(row.gstPaise / 100)}',
+      ].join(' ');
+    }
+
+    final personLines = <_InvoicePersonLine>[
+      (
+        name: ownerName,
+        share: _money(userShare),
+        details: [
+          if (calculationFor(null) case final calculation?) calculation,
+        ],
+        inlinePayment: null,
+      ),
+      for (final person in participants)
+        (
+          name: person.contactName ?? tr.unknown,
+          share: _money(person.shareAmount),
+          details: [
+            if (calculationFor(person.contactId) case final calculation?)
+              calculation,
+            if (person.expensePaid > 0 || (!edgeLedger && person.paid > 0))
+              [
+                if (person.expensePaid > 0)
+                  '${tr.paidDuringBill} ${_money(person.expensePaid)}',
+                if (!edgeLedger && person.paid > 0)
+                  '${tr.settled} ${_money(person.paid)}',
+              ].join('  •  '),
+          ],
+          inlinePayment: oneDirectPayment
+              ? '${paymentLines.single.direction}  ${paymentLines.single.amount}${paymentLines.single.progress == null ? '' : '  •  ${paymentLines.single.progress}'}'
+              : null,
+        ),
+    ];
+    double personLineHeight(_InvoicePersonLine line) => math.max(
+      52.0,
+      24 +
+          math.max(
+            _invoiceTextHeight(
+              line.name,
+              width: 600,
+              fontSize: 17,
+              fontWeight: FontWeight.w800,
+            ),
+            _invoiceTextHeight(
+              line.share,
+              width: 220,
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+            ),
+          ) +
+          line.details.fold<double>(
+            0,
+            (height, detail) =>
+                height +
+                5 +
+                _invoiceTextHeight(detail, width: 850, fontSize: 15),
+          ) +
+          (line.inlinePayment == null
+              ? 0
+              : 7 +
+                    _invoiceTextHeight(
+                      line.inlinePayment!,
+                      width: 850,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    )),
+    );
+    final personRowHeights = [
+      for (final line in personLines) personLineHeight(line),
+    ];
+    final peopleHeight = personRowHeights.fold<double>(
+      0,
+      (sum, row) => sum + row,
+    );
+    final separatePayments = oneDirectPayment
+        ? <_InvoicePaymentLine>[]
+        : paymentLines;
+    double paymentLineHeight(_InvoicePaymentLine line) => math.max(
+      46.0,
+      20 +
+          math.max(
+            _invoiceTextHeight(
+              line.direction,
+              width: 620,
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+            ),
+            _invoiceTextHeight(
+              line.amount,
+              width: 200,
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+            ),
+          ) +
+          (line.progress == null
+              ? 0
+              : 4 +
+                    _invoiceTextHeight(
+                      line.progress!,
+                      width: 620,
+                      fontSize: 15,
+                    )),
+    );
+    final paymentRowHeights = [
+      for (final line in separatePayments) paymentLineHeight(line),
+    ];
+    final paymentsHeight = paymentRowHeights.fold<double>(
+      0,
+      (sum, row) => sum + row,
+    );
     final descriptionHeight =
         split.description != null && split.description!.trim().isNotEmpty
-        ? 54.0
+        ? math.max(
+            54.0,
+            _invoiceTextHeight(
+                  split.description!.trim(),
+                  width: 520,
+                  fontSize: 19,
+                ) +
+                15.0,
+          )
         : 0.0;
-    final height =
-        740.0 +
+    const sectionGap = 24.0;
+    const titleTableGap = 10.0;
+    final summarySupportingHeight = math.max(
+      _invoiceTextHeight(
+        '${tr.ownerPaid(ownerName)} ${_money(split.paidByUser)}',
+        width: 400,
+        fontSize: 16,
+        fontWeight: FontWeight.w600,
+      ),
+      _invoiceTextHeight(
+        '${tr.ownerShare(ownerName)} ${_money(userShare)}',
+        width: 400,
+        fontSize: 16,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+    final summaryHeight = math.max(184.0, 148 + summarySupportingHeight + 18);
+    double sectionTitleHeight(String title) => math.max(
+      34.0,
+      _invoiceTextHeight(
+        title,
+        width: 600,
+        fontSize: 28,
+        fontWeight: FontWeight.w800,
+      ),
+    );
+    final billsTitleHeight = sectionTitleHeight(tr.splitBills);
+    final peopleTitleHeight = sectionTitleHeight(tr.exportPeopleAndShares);
+    final paymentsTitleHeight = sectionTitleHeight(tr.settlementRoute);
+    final paymentSubtitle = isSettled
+        ? tr.settlementRouteCompleted
+        : split.settlementRouteMode == AppConstants.splitRouteMediator
+        ? tr.routedThroughTrustedPerson
+        : '';
+    final paymentSubtitleHeight = paymentSubtitle.isEmpty
+        ? 0.0
+        : _invoiceTextHeight(paymentSubtitle, width: 860, fontSize: 16);
+    final paymentsHeaderHeight =
+        paymentsTitleHeight +
+        (paymentSubtitle.isEmpty
+            ? titleTableGap
+            : 4 + paymentSubtitleHeight + 10);
+    final billBottomGap = adjustmentText.isNotEmpty ? 10.0 : sectionGap;
+    final contentBottom =
+        42.0 +
+        34.0 +
+        44.0 +
+        invoiceHeadingHeight +
+        28.0 +
+        titleHeight +
         descriptionHeight +
-        billsHeight +
-        routeHeight +
-        (participants.length * rowHeight);
+        20.0 +
+        summaryHeight +
+        sectionGap +
+        (bills.isEmpty
+            ? 0.0
+            : billsTitleHeight +
+                  titleTableGap +
+                  billTableHeight +
+                  billBottomGap) +
+        (adjustmentText.isEmpty ? 0.0 : adjustmentHeight + sectionGap) +
+        peopleTitleHeight +
+        titleTableGap +
+        peopleHeight +
+        (separatePayments.isEmpty
+            ? 0.0
+            : sectionGap + paymentsHeaderHeight + paymentsHeight);
+    const footerGap = 48.0;
+    final footerTop = contentBottom + footerGap;
+    final height = footerTop + footerHeight + 42;
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
     final size = Size(width, height);
@@ -2563,6 +3113,7 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     );
 
     var y = paperRect.top + 34;
+    final safePageBreaks = <double>[];
     final left = paperRect.left + 34;
     final right = paperRect.right - 34;
 
@@ -2585,10 +3136,11 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
       textAlign: TextAlign.right,
     );
     y += 44;
-    _drawText(
+    _drawWrappedInvoiceText(
       canvas,
       tr.splitInvoice,
       Offset(left, y),
+      width: 650,
       fontSize: 46,
       fontWeight: FontWeight.w800,
       color: textColor,
@@ -2603,39 +3155,39 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
       maxWidth: 220,
       textAlign: TextAlign.right,
     );
-    y += 70;
+    y += invoiceHeadingHeight;
     _drawHorizontalLine(canvas, left, right, y, lineColor);
 
     y += 28;
-    _drawText(
+    _drawWrappedInvoiceText(
       canvas,
       split.title,
       Offset(left, y),
+      width: 480,
       fontSize: 34,
       fontWeight: FontWeight.w800,
       color: textColor,
-      maxWidth: 480,
     );
     _drawInvoiceMeta(
       canvas,
       label: tr.date,
-      value: DateFormat(AppConstants.dateTimeFormat).format(split.date),
+      value: _invoiceDate(split.date),
       x: right - 320,
       y: y,
       width: 320,
       textColor: textColor,
       mutedColor: mutedColor,
     );
-    y += 42;
+    y += titleHeight;
     if (descriptionHeight > 0) {
-      _drawText(
+      _drawWrappedInvoiceText(
         canvas,
         split.description!.trim(),
         Offset(left, y),
+        width: 520,
         fontSize: 19,
         fontWeight: FontWeight.w500,
         color: mutedColor,
-        maxWidth: 520,
       );
       y += descriptionHeight;
     }
@@ -2644,38 +3196,18 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     final summaryTop = y;
     _drawRoundedRect(
       canvas,
-      Rect.fromLTWH(left, summaryTop, right - left, 126),
+      Rect.fromLTWH(left, summaryTop, right - left, summaryHeight),
       headerFill,
       radius: 18,
       strokeColor: lineColor,
     );
-    final summaryWidth = (right - left) / 4;
+    final summaryWidth = (right - left) / 2;
     _drawInvoiceMetric(
       canvas,
       label: tr.totalBill,
       value: _money(split.totalAmount),
       x: left + 22,
-      y: summaryTop + 24,
-      width: summaryWidth - 28,
-      color: textColor,
-      mutedColor: mutedColor,
-    );
-    _drawInvoiceMetric(
-      canvas,
-      label: tr.ownerPaid(ownerName),
-      value: _money(split.paidByUser),
-      x: left + summaryWidth + 12,
-      y: summaryTop + 24,
-      width: summaryWidth - 28,
-      color: textColor,
-      mutedColor: mutedColor,
-    );
-    _drawInvoiceMetric(
-      canvas,
-      label: tr.ownerShare(ownerName),
-      value: _money(userShare),
-      x: left + summaryWidth * 2 + 12,
-      y: summaryTop + 24,
+      y: summaryTop + 18,
       width: summaryWidth - 28,
       color: textColor,
       mutedColor: mutedColor,
@@ -2688,13 +3220,39 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
           ? tr.ownerToReceive(ownerName)
           : tr.ownerToPay(ownerName),
       value: _money(balance.abs()),
-      x: left + summaryWidth * 3 + 12,
-      y: summaryTop + 24,
+      x: left + summaryWidth + 12,
+      y: summaryTop + 18,
       width: summaryWidth - 28,
       color: balance.abs() < 0.01 ? textColor : balanceColor,
       mutedColor: mutedColor,
     );
-    y += 158;
+    _drawHorizontalLine(
+      canvas,
+      left + 22,
+      right - 22,
+      summaryTop + 124,
+      lineColor,
+    );
+    _drawWrappedInvoiceText(
+      canvas,
+      '${tr.ownerPaid(ownerName)} ${_money(split.paidByUser)}',
+      Offset(left + 22, summaryTop + 142),
+      width: summaryWidth - 44,
+      fontSize: 16,
+      fontWeight: FontWeight.w600,
+      color: mutedColor,
+    );
+    _drawWrappedInvoiceText(
+      canvas,
+      '${tr.ownerShare(ownerName)} ${_money(userShare)}',
+      Offset(left + summaryWidth + 12, summaryTop + 142),
+      width: summaryWidth - 34,
+      fontSize: 16,
+      fontWeight: FontWeight.w600,
+      color: mutedColor,
+    );
+    y += summaryHeight + sectionGap;
+    safePageBreaks.add(y);
 
     if (bills.isNotEmpty) {
       _drawInvoiceSectionTitle(canvas, tr.splitBills, left, y, textColor);
@@ -2708,11 +3266,23 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
         maxWidth: 180,
         textAlign: TextAlign.right,
       );
-      y += 42;
+      y += billsTitleHeight + titleTableGap;
+      var billBreak = y + 42;
+      for (var index = 0; index < bills.length; index++) {
+        final layout = billLayouts[index];
+        billBreak += layout.mainHeight;
+        safePageBreaks.add(billBreak);
+        for (final continuationHeight in layout.continuationHeights) {
+          billBreak += continuationHeight;
+          safePageBreaks.add(billBreak);
+        }
+      }
       _drawBillsInvoiceTable(
         canvas,
         Rect.fromLTWH(left, y, right - left, billTableHeight),
         bills,
+        billLayouts,
+        split.date,
         participants,
         ownerName,
         textColor,
@@ -2721,154 +3291,277 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
         headerFill,
         tr,
       );
-      y += billsHeight - 42;
+      y += billTableHeight + billBottomGap;
+      safePageBreaks.add(y);
     }
 
-    if (routeSteps.isNotEmpty) {
-      _drawInvoiceSectionTitle(canvas, tr.settlementRoute, left, y, textColor);
-      _drawText(
+    if (adjustmentText.isNotEmpty) {
+      _drawRoundedRect(
         canvas,
-        split.settlementRouteMode == AppConstants.splitRouteMediator
-            ? tr.routedThroughTrustedPerson
-            : tr.optimizedRouteLabel,
-        Offset(right - 300, y + 5),
-        fontSize: 18,
-        fontWeight: FontWeight.w600,
-        color: mutedColor,
-        maxWidth: 300,
-        textAlign: TextAlign.right,
-      );
-      y += 42;
-      _drawRouteInvoiceTable(
-        canvas,
-        Rect.fromLTWH(left, y, right - left, routeTableHeight),
-        routeSteps,
-        textColor,
-        mutedColor,
-        lineColor,
+        Rect.fromLTWH(left, y, right - left, adjustmentHeight),
         headerFill,
-        AppTheme.splitColor,
-        tr,
+        radius: 12,
       );
-      y += routeHeight;
-    }
-
-    _drawInvoiceSectionTitle(canvas, tr.participants, left, y, textColor);
-    _drawText(
-      canvas,
-      '${participants.length} ${participants.length == 1 ? tr.personSmall : tr.peopleSmall}',
-      Offset(right - 180, y + 5),
-      fontSize: 18,
-      fontWeight: FontWeight.w700,
-      color: mutedColor,
-      maxWidth: 180,
-      textAlign: TextAlign.right,
-    );
-    y += 42;
-
-    _drawParticipantInvoiceTableHeader(
-      canvas,
-      Rect.fromLTWH(left, y, right - left, 42),
-      headerFill,
-      lineColor,
-      mutedColor,
-      tr,
-    );
-    y += 42;
-
-    for (final participant in participants) {
-      final settlement = settlements.firstWhere(
-        (item) => item.participant.contactId == participant.contactId,
-        orElse: () => SplitSettlementResult(
-          participant: participant,
-          affectsUser: false,
-          participantOwes: false,
-          userReceives: false,
-          counterpartyName: '',
-          totalAmount: 0,
-          settledAmount: participant.paid,
-          remainingAmount: 0,
-        ),
-      );
-      final outbound = edgeLedger
-          ? obligations
-                .where((item) => item.fromParticipantId == participant.id)
-                .toList()
-          : <SplitObligationModel>[];
-      final remaining = edgeLedger
-          ? outbound.fold<int>(0, (sum, item) => sum + item.remainingPaise) /
-                100
-          : settlement.remainingAmount;
-      final paidForInvoice = edgeLedger
-          ? participant.copyWith(
-              paid:
-                  outbound.fold<int>(0, (sum, item) => sum + item.paidPaise) /
-                  100,
-            )
-          : participant;
-      final rowColor = remaining <= 0
-          ? receiveColor
-          : settlement.userReceives == false
-          ? giveColor
-          : receiveColor;
-      _drawParticipantInvoiceTableRow(
+      _drawWrappedInvoiceText(
         canvas,
-        Rect.fromLTWH(left, y, right - left, rowHeight),
-        paidForInvoice,
-        remaining,
-        rowColor,
-        textColor,
-        mutedColor,
-        lineColor,
-        ownerName,
-        settlement.userReceives,
-        tr,
-        statusOverride: edgeLedger
-            ? outbound.isEmpty
-                  ? 'No payment needed'
-                  : remaining == 0
-                  ? tr.settled
-                  : 'To pay ${_money(remaining)}'
-            : null,
+        adjustmentText,
+        Offset(left + 18, y + 11),
+        width: 860,
+        fontSize: 16,
+        fontWeight: FontWeight.w600,
+        color: textColor,
       );
-      y += rowHeight;
+      y += adjustmentHeight + sectionGap;
+      safePageBreaks.add(y);
     }
 
-    y = height - 120;
+    _drawInvoiceSectionTitle(
+      canvas,
+      tr.exportPeopleAndShares,
+      left,
+      y,
+      textColor,
+    );
+    y += peopleTitleHeight + titleTableGap;
+    for (var index = 0; index < personLines.length; index++) {
+      final line = personLines[index];
+      final rowHeight = personRowHeights[index];
+      if (index > 0) _drawHorizontalLine(canvas, left, right, y, lineColor);
+      final nameHeight = _invoiceTextHeight(
+        line.name,
+        width: 600,
+        fontSize: 17,
+        fontWeight: FontWeight.w800,
+      );
+      final shareHeight = _invoiceTextHeight(
+        line.share,
+        width: 220,
+        fontSize: 18,
+        fontWeight: FontWeight.w800,
+      );
+      _drawWrappedInvoiceText(
+        canvas,
+        line.name,
+        Offset(left + 16, y + 12),
+        width: 600,
+        fontSize: 17,
+        fontWeight: FontWeight.w800,
+        color: textColor,
+      );
+      _drawWrappedInvoiceText(
+        canvas,
+        line.share,
+        Offset(right - 236, y + 12),
+        width: 220,
+        fontSize: 18,
+        fontWeight: FontWeight.w800,
+        color: textColor,
+        align: TextAlign.right,
+      );
+      var detailY = y + 12 + math.max(nameHeight, shareHeight);
+      for (final detail in line.details) {
+        detailY += 5;
+        _drawWrappedInvoiceText(
+          canvas,
+          detail,
+          Offset(left + 16, detailY),
+          width: 850,
+          fontSize: 15,
+          fontWeight: FontWeight.w500,
+          color: mutedColor,
+        );
+        detailY += _invoiceTextHeight(detail, width: 850, fontSize: 15);
+      }
+      if (line.inlinePayment != null) {
+        detailY += 7;
+        _drawWrappedInvoiceText(
+          canvas,
+          line.inlinePayment!,
+          Offset(left + 16, detailY),
+          width: 850,
+          fontSize: 16,
+          fontWeight: FontWeight.w700,
+          color: AppTheme.splitColor,
+        );
+      }
+      y += rowHeight;
+      safePageBreaks.add(y);
+    }
+
+    if (separatePayments.isNotEmpty) {
+      y += sectionGap;
+      _drawInvoiceSectionTitle(canvas, tr.settlementRoute, left, y, textColor);
+      if (paymentSubtitle.isNotEmpty) {
+        _drawWrappedInvoiceText(
+          canvas,
+          paymentSubtitle,
+          Offset(left, y + paymentsTitleHeight + 4),
+          width: 860,
+          fontSize: 16,
+          fontWeight: FontWeight.w500,
+          color: mutedColor,
+        );
+      }
+      y += paymentsHeaderHeight;
+      for (var index = 0; index < separatePayments.length; index++) {
+        final line = separatePayments[index];
+        final rowHeight = paymentRowHeights[index];
+        if (index > 0) _drawHorizontalLine(canvas, left, right, y, lineColor);
+        _drawWrappedInvoiceText(
+          canvas,
+          line.direction,
+          Offset(left + 16, y + 10),
+          width: 620,
+          fontSize: 18,
+          fontWeight: FontWeight.w700,
+          color: textColor,
+        );
+        _drawWrappedInvoiceText(
+          canvas,
+          line.amount,
+          Offset(right - 216, y + 10),
+          width: 200,
+          fontSize: 18,
+          fontWeight: FontWeight.w800,
+          color: AppTheme.splitColor,
+          align: TextAlign.right,
+        );
+        if (line.progress != null) {
+          final directionHeight = _invoiceTextHeight(
+            line.direction,
+            width: 620,
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
+          );
+          final amountHeight = _invoiceTextHeight(
+            line.amount,
+            width: 200,
+            fontSize: 18,
+            fontWeight: FontWeight.w800,
+          );
+          _drawWrappedInvoiceText(
+            canvas,
+            line.progress!,
+            Offset(left + 16, y + 14 + math.max(directionHeight, amountHeight)),
+            width: 620,
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
+            color: mutedColor,
+          );
+        }
+        y += rowHeight;
+        safePageBreaks.add(y);
+      }
+    }
+
+    assert((y - contentBottom).abs() < 0.01);
+    y = footerTop;
     _drawHorizontalLine(canvas, left, right, y, lineColor);
-    _drawText(
+    _drawWrappedInvoiceText(
       canvas,
       '${tr.generatedBy} $ownerName',
       Offset(left, y + 24),
+      width: 430,
       fontSize: 18,
       fontWeight: FontWeight.w600,
       color: mutedColor,
-      maxWidth: 430,
     );
-    _drawText(
+    _drawWrappedInvoiceText(
       canvas,
-      DateFormat(AppConstants.dateTimeFormat).format(DateTime.now()),
+      generatedDate,
       Offset(right - 280, y + 24),
+      width: 280,
       fontSize: 18,
       fontWeight: FontWeight.w600,
       color: mutedColor,
-      maxWidth: 280,
-      textAlign: TextAlign.right,
+      align: TextAlign.right,
     );
 
     final picture = recorder.endRecording();
-    final image = await picture.toImage(width.toInt(), height.toInt());
-    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-    final bytes = byteData!.buffer.asUint8List();
     final dir = await getTemporaryDirectory();
-    final fileName =
-        'split_invoice_${split.id ?? DateTime.now().millisecondsSinceEpoch}_${_safeFilePart(split.title)}.png';
-    final file = File('${dir.path}/$fileName');
-    await file.writeAsBytes(bytes, flush: true);
-    return file;
+    final stem =
+        'split_invoice_${split.id ?? DateTime.now().millisecondsSinceEpoch}_${_safeFilePart(split.title)}';
+    try {
+      if (height <= 4096) {
+        final image = await picture.toImage(width.toInt(), height.ceil());
+        try {
+          final byteData = await image.toByteData(
+            format: ui.ImageByteFormat.png,
+          );
+          if (byteData == null) throw StateError('Could not render invoice.');
+          final file = File('${dir.path}/$stem.png');
+          await file.writeAsBytes(byteData.buffer.asUint8List(), flush: true);
+          return file;
+        } finally {
+          image.dispose();
+        }
+      }
+
+      final pdf = pw.Document();
+      final pageWidth = PdfPageFormat.a4.width;
+      final pageHeightPixels = (width * PdfPageFormat.a4.height / pageWidth)
+          .floor();
+      for (var top = 0; top < height.ceil();) {
+        final target = math.min(height.ceil(), top + pageHeightPixels);
+        final candidates = safePageBreaks
+            .where((position) => position > top + 1 && position <= target)
+            .toList();
+        final bottom = target == height.ceil() || candidates.isEmpty
+            ? target
+            : candidates.last.ceil();
+        final chunkHeight = bottom - top;
+        final pageRecorder = ui.PictureRecorder();
+        final pageCanvas = Canvas(pageRecorder);
+        pageCanvas.translate(0, -top.toDouble());
+        pageCanvas.drawPicture(picture);
+        final pagePicture = pageRecorder.endRecording();
+        final pageImage = await pagePicture.toImage(width.toInt(), chunkHeight);
+        pagePicture.dispose();
+        try {
+          final byteData = await pageImage.toByteData(
+            format: ui.ImageByteFormat.png,
+          );
+          if (byteData == null) throw StateError('Could not render invoice.');
+          final memoryImage = pw.MemoryImage(byteData.buffer.asUint8List());
+          pdf.addPage(
+            pw.Page(
+              pageFormat: PdfPageFormat.a4,
+              margin: pw.EdgeInsets.zero,
+              build: (_) => pw.Align(
+                alignment: pw.Alignment.topCenter,
+                child: pw.Image(
+                  memoryImage,
+                  width: pageWidth,
+                  height: chunkHeight * pageWidth / width,
+                  fit: pw.BoxFit.fill,
+                ),
+              ),
+            ),
+          );
+        } finally {
+          pageImage.dispose();
+        }
+        top = bottom;
+      }
+      final file = File('${dir.path}/$stem.pdf');
+      await file.writeAsBytes(await pdf.save(), flush: true);
+      return file;
+    } finally {
+      picture.dispose();
+    }
   }
 
   String _money(double amount) => CurrencyFormatter.format(amount);
+
+  String _invoiceDate(DateTime date) => DateFormat(
+    AppConstants.dateFormat,
+    Localizations.localeOf(context).languageCode,
+  ).format(date);
+
+  bool _hasDistinctBillDate(DateTime billDate, DateTime splitDate) =>
+      billDate.year != splitDate.year ||
+      billDate.month != splitDate.month ||
+      billDate.day != splitDate.day;
 
   String _safeFilePart(String value) {
     final safe = value
@@ -2876,7 +3569,9 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
         .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
         .replaceAll(RegExp(r'_+'), '_')
         .replaceAll(RegExp(r'^_|_$'), '');
-    return safe.isEmpty ? 'split' : safe;
+    return safe.isEmpty
+        ? 'split'
+        : safe.substring(0, math.min(40, safe.length));
   }
 
   void _drawHorizontalLine(
@@ -2953,19 +3648,19 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     required Color color,
     required Color mutedColor,
   }) {
-    _drawText(
+    _drawWrappedInvoiceText(
       canvas,
       label,
       Offset(x, y),
+      width: width,
       fontSize: 18,
       fontWeight: FontWeight.w700,
       color: mutedColor,
-      maxWidth: width,
     );
     _drawText(
       canvas,
       value,
-      Offset(x, y + 38),
+      Offset(x, y + 52),
       fontSize: 31,
       fontWeight: FontWeight.w800,
       color: color,
@@ -2980,120 +3675,23 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     double y,
     Color color,
   ) {
-    _drawText(
+    _drawWrappedInvoiceText(
       canvas,
       title,
       Offset(x, y),
+      width: 600,
       fontSize: 28,
       fontWeight: FontWeight.w800,
       color: color,
     );
   }
 
-  void _drawRouteInvoiceTable(
-    Canvas canvas,
-    Rect rect,
-    List<_SettlementRouteStep> steps,
-    Color textColor,
-    Color mutedColor,
-    Color lineColor,
-    Color headerFill,
-    Color accentColor,
-    AppLocalizations tr,
-  ) {
-    _drawRoundedRect(
-      canvas,
-      rect,
-      Colors.white,
-      radius: 14,
-      strokeColor: lineColor,
-    );
-    _drawRoundedRect(
-      canvas,
-      Rect.fromLTWH(rect.left, rect.top, rect.width, 38),
-      headerFill,
-      radius: 14,
-    );
-    _drawVerticalLine(
-      canvas,
-      rect.left + rect.width * 0.42,
-      rect.top,
-      rect.bottom,
-      lineColor,
-    );
-    _drawVerticalLine(
-      canvas,
-      rect.left + rect.width * 0.76,
-      rect.top,
-      rect.bottom,
-      lineColor,
-    );
-    _drawText(
-      canvas,
-      tr.fromText,
-      Offset(rect.left + 18, rect.top + 10),
-      fontSize: 15,
-      fontWeight: FontWeight.w800,
-      color: mutedColor,
-    );
-    _drawText(
-      canvas,
-      tr.toText,
-      Offset(rect.left + rect.width * 0.45, rect.top + 10),
-      fontSize: 15,
-      fontWeight: FontWeight.w800,
-      color: mutedColor,
-    );
-    _drawText(
-      canvas,
-      tr.amount,
-      Offset(rect.right - 160, rect.top + 10),
-      fontSize: 15,
-      fontWeight: FontWeight.w800,
-      color: mutedColor,
-      maxWidth: 140,
-      textAlign: TextAlign.right,
-    );
-
-    var y = rect.top + 42;
-    for (final step in steps) {
-      _drawHorizontalLine(canvas, rect.left, rect.right, y, lineColor);
-      _drawText(
-        canvas,
-        step.fromName,
-        Offset(rect.left + 18, y + 11),
-        fontSize: 18,
-        fontWeight: FontWeight.w800,
-        color: textColor,
-        maxWidth: rect.width * 0.36,
-      );
-      _drawText(
-        canvas,
-        step.toName,
-        Offset(rect.left + rect.width * 0.45, y + 11),
-        fontSize: 18,
-        fontWeight: FontWeight.w800,
-        color: textColor,
-        maxWidth: rect.width * 0.32,
-      );
-      _drawText(
-        canvas,
-        _money(step.amount),
-        Offset(rect.right - 170, y + 11),
-        fontSize: 18,
-        fontWeight: FontWeight.w800,
-        color: accentColor,
-        maxWidth: 150,
-        textAlign: TextAlign.right,
-      );
-      y += 42;
-    }
-  }
-
   void _drawBillsInvoiceTable(
     Canvas canvas,
     Rect rect,
     List<SplitBillModel> bills,
+    List<_InvoiceBillLayout> layouts,
+    DateTime splitDate,
     List<SplitParticipantModel> participants,
     String ownerName,
     Color textColor,
@@ -3102,127 +3700,218 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     Color headerFill,
     AppLocalizations tr,
   ) {
-    _drawRoundedRect(
+    final tableRRect = RRect.fromRectAndRadius(rect, const Radius.circular(14));
+    final headerRect = Rect.fromLTWH(rect.left, rect.top, rect.width, 42);
+    canvas.drawRRect(tableRRect, Paint()..color = Colors.white);
+    canvas.save();
+    canvas.clipRRect(tableRRect);
+    canvas.drawRect(headerRect, Paint()..color = headerFill);
+    canvas.restore();
+    _drawBillTableVerticals(canvas, rect, lineColor);
+    _drawHorizontalLine(
       canvas,
-      rect,
-      Colors.white,
-      radius: 14,
-      strokeColor: lineColor,
-    );
-    _drawRoundedRect(
-      canvas,
-      Rect.fromLTWH(rect.left, rect.top, rect.width, 38),
-      headerFill,
-      radius: 14,
-    );
-    _drawBillTableVerticals(
-      canvas,
-      Rect.fromLTWH(rect.left, rect.top, rect.width, 38),
+      rect.left,
+      rect.right,
+      headerRect.bottom,
       lineColor,
     );
     _drawBillTableText(
       canvas,
-      rect,
+      headerRect,
       tr.billName,
       0.02,
-      0.36,
+      0.40,
       mutedColor,
       isHeader: true,
     );
     _drawBillTableText(
       canvas,
-      rect,
-      tr.paidBy,
-      0.42,
-      0.22,
+      headerRect,
+      tr.splitAmong,
+      0.46,
+      0.33,
       mutedColor,
       isHeader: true,
     );
     _drawBillTableText(
       canvas,
-      rect,
-      tr.date,
-      0.66,
-      0.15,
-      mutedColor,
-      isHeader: true,
-    );
-    _drawBillTableText(
-      canvas,
-      rect,
+      headerRect,
       tr.amount,
-      0.82,
-      0.16,
+      0.84,
+      0.14,
       mutedColor,
       isHeader: true,
       alignRight: true,
     );
 
     var y = rect.top + 42;
-    for (final bill in bills) {
-      final rowRect = Rect.fromLTWH(rect.left, y, rect.width, 50);
-      _drawHorizontalLine(canvas, rect.left, rect.right, y, lineColor);
-      _drawBillTableVerticals(canvas, rowRect, lineColor);
-      _drawBillTableText(
+    for (var billIndex = 0; billIndex < bills.length; billIndex++) {
+      final bill = bills[billIndex];
+      final layout = layouts[billIndex];
+      final billRowHeight = layout.mainHeight;
+      final leftX = rect.left + 18;
+      var leftY = y + 10;
+      _drawWrappedInvoiceText(
         canvas,
-        rowRect,
         bill.title,
-        0.02,
-        0.36,
-        textColor,
-        isHeader: true,
+        Offset(leftX, leftY),
+        width: 358,
+        fontSize: 16,
+        fontWeight: FontWeight.w800,
+        color: textColor,
       );
-      _drawBillTableText(
+      leftY +=
+          _invoiceTextHeight(
+            bill.title,
+            width: 358,
+            fontSize: 16,
+            fontWeight: FontWeight.w800,
+          ) +
+          4;
+      final payerLine =
+          '${tr.paidBy}: ${_billPayerName(bill, ownerName, tr.unknown)}';
+      _drawWrappedInvoiceText(
         canvas,
-        rowRect,
-        _billPayerName(bill, ownerName, tr.unknown),
-        0.42,
-        0.22,
-        textColor,
+        payerLine,
+        Offset(leftX, leftY),
+        width: 358,
+        fontSize: 14,
+        fontWeight: FontWeight.w500,
+        color: mutedColor,
       );
-      _drawBillTableText(
-        canvas,
-        rowRect,
-        DateFormat(AppConstants.dateMonthFormat).format(bill.date),
-        0.66,
-        0.15,
-        mutedColor,
-      );
-      _drawBillTableText(
-        canvas,
-        rowRect,
-        _money(bill.amount),
-        0.82,
-        0.16,
-        textColor,
-        isHeader: true,
-        alignRight: true,
-      );
-      y += 50;
-      for (final share in bill.shares) {
-        final name = share.contactId == null
-            ? ownerName
-            : participants
-                      .where((p) => p.contactId == share.contactId)
-                      .map((p) => p.contactName ?? tr.unknown)
-                      .firstOrNull ??
-                  tr.unknown;
-        _drawText(
+      leftY += _invoiceTextHeight(payerLine, width: 358, fontSize: 14);
+      if (_hasDistinctBillDate(bill.date, splitDate)) {
+        leftY += 4;
+        final dateLine = _invoiceDate(bill.date);
+        _drawWrappedInvoiceText(
           canvas,
-          '$name: ${_money(SplitBillAllocation.toRupees(share.amountPaise))}',
-          Offset(rect.left + 20, y),
+          dateLine,
+          Offset(leftX, leftY),
+          width: 358,
+          fontSize: 14,
+          fontWeight: FontWeight.w500,
+          color: mutedColor,
+        );
+        leftY += _invoiceTextHeight(dateLine, width: 358, fontSize: 14);
+      }
+      final note = bill.note?.trim();
+      if (note != null && note.isNotEmpty) {
+        leftY += 5;
+        _drawWrappedInvoiceText(
+          canvas,
+          '${tr.note}: $note',
+          Offset(leftX, leftY),
+          width: 358,
+          fontSize: 14,
+          fontWeight: FontWeight.w500,
+          color: mutedColor,
+        );
+      }
+      if (bill.shares.isEmpty) {
+        _drawWrappedInvoiceText(
+          canvas,
+          tr.shareDetailsNotRecorded,
+          Offset(rect.left + rect.width * 0.44 + 16, y + 8),
+          width: 308,
+          fontSize: 14,
+          fontWeight: FontWeight.w500,
+          color: mutedColor,
+        );
+      } else {
+        var shareY = y + 8;
+        for (
+          var shareIndex = 0;
+          shareIndex < layout.mainShareCount;
+          shareIndex++
+        ) {
+          final share = bill.shares[shareIndex];
+          final shareHeight = _invoiceBillContinuationHeight(
+            share,
+            participants,
+            ownerName,
+            tr,
+          );
+          _drawWrappedInvoiceText(
+            canvas,
+            _invoiceBillShareLine(share, participants, ownerName, tr),
+            Offset(rect.left + rect.width * 0.44 + 16, shareY + 5),
+            width: 308,
+            fontSize: 14,
+            fontWeight: shareIndex == 0 ? FontWeight.w700 : FontWeight.w600,
+            color: textColor,
+          );
+          shareY += shareHeight;
+          if (shareIndex < layout.mainShareCount - 1) {
+            _drawHorizontalLine(
+              canvas,
+              rect.left + rect.width * 0.44,
+              rect.left + rect.width * 0.82,
+              shareY,
+              lineColor,
+            );
+          }
+        }
+      }
+      _drawWrappedInvoiceText(
+        canvas,
+        _money(bill.amount),
+        Offset(rect.left + rect.width * 0.82 + 14, y + 10),
+        width: 133,
+        fontSize: 16,
+        fontWeight: FontWeight.w800,
+        color: textColor,
+        align: TextAlign.right,
+      );
+      y += billRowHeight;
+      if (y < rect.bottom - 0.5) {
+        final hasMoreShares = layout.continuationHeights.isNotEmpty;
+        _drawHorizontalLine(
+          canvas,
+          hasMoreShares ? rect.left + rect.width * 0.44 : rect.left,
+          hasMoreShares ? rect.left + rect.width * 0.82 : rect.right,
+          y,
+          lineColor,
+        );
+      }
+      for (
+        var shareIndex = layout.mainShareCount;
+        shareIndex < bill.shares.length;
+        shareIndex++
+      ) {
+        final share = bill.shares[shareIndex];
+        _drawWrappedInvoiceText(
+          canvas,
+          _invoiceBillShareLine(share, participants, ownerName, tr),
+          Offset(rect.left + rect.width * 0.44 + 16, y + 6),
+          width: 308,
           fontSize: 14,
           fontWeight: FontWeight.w600,
-          color: mutedColor,
-          maxWidth: rect.width - 40,
+          color: textColor,
         );
-        y += 19;
+        y += layout.continuationHeights[shareIndex - layout.mainShareCount];
+        if (y < rect.bottom - 0.5) {
+          final hasMoreShares = shareIndex < bill.shares.length - 1;
+          _drawHorizontalLine(
+            canvas,
+            hasMoreShares ? rect.left + rect.width * 0.44 : rect.left,
+            hasMoreShares ? rect.left + rect.width * 0.82 : rect.right,
+            y,
+            lineColor,
+          );
+        }
       }
     }
+    canvas.drawRRect(
+      tableRRect,
+      Paint()
+        ..color = lineColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
   }
 
   void _drawBillTableVerticals(Canvas canvas, Rect rect, Color color) {
-    for (final factor in [0.40, 0.64, 0.80]) {
+    for (final factor in [0.44, 0.82]) {
       _drawVerticalLine(
         canvas,
         rect.left + rect.width * factor,
@@ -3231,6 +3920,124 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
         color,
       );
     }
+  }
+
+  _InvoiceBillLayout _measureInvoiceBill(
+    SplitBillModel bill,
+    DateTime splitDate,
+    List<SplitParticipantModel> participants,
+    String ownerName,
+    AppLocalizations tr,
+  ) {
+    final mainHeight = _invoiceBillMainHeight(
+      bill,
+      splitDate,
+      participants,
+      ownerName,
+      tr,
+    );
+    final shareHeights = [
+      for (final share in bill.shares)
+        _invoiceBillContinuationHeight(share, participants, ownerName, tr),
+    ];
+    var mainShareCount = 0;
+    var usedHeight = 0.0;
+    for (final shareHeight in shareHeights) {
+      if (mainShareCount > 0 && usedHeight + shareHeight > mainHeight - 16) {
+        break;
+      }
+      usedHeight += shareHeight;
+      mainShareCount++;
+    }
+    return (
+      mainHeight: mainHeight,
+      mainShareCount: mainShareCount,
+      continuationHeights: shareHeights.skip(mainShareCount).toList(),
+    );
+  }
+
+  double _invoiceBillMainHeight(
+    SplitBillModel bill,
+    DateTime splitDate,
+    List<SplitParticipantModel> participants,
+    String ownerName,
+    AppLocalizations tr,
+  ) {
+    final payerLine =
+        '${tr.paidBy}: ${_billPayerName(bill, ownerName, tr.unknown)}';
+    var leftHeight =
+        _invoiceTextHeight(
+          bill.title,
+          width: 358,
+          fontSize: 16,
+          fontWeight: FontWeight.w800,
+        ) +
+        4 +
+        _invoiceTextHeight(payerLine, width: 358, fontSize: 14);
+    if (_hasDistinctBillDate(bill.date, splitDate)) {
+      leftHeight +=
+          4 +
+          _invoiceTextHeight(_invoiceDate(bill.date), width: 358, fontSize: 14);
+    }
+    final note = bill.note?.trim();
+    if (note != null && note.isNotEmpty) {
+      leftHeight +=
+          5 + _invoiceTextHeight('${tr.note}: $note', width: 358, fontSize: 14);
+    }
+    final firstShare = bill.shares.firstOrNull;
+    final shareLine = firstShare == null
+        ? tr.shareDetailsNotRecorded
+        : _invoiceBillShareLine(firstShare, participants, ownerName, tr);
+    final shareHeight = _invoiceTextHeight(
+      shareLine,
+      width: 308,
+      fontSize: 14,
+      fontWeight: firstShare == null ? FontWeight.w500 : FontWeight.w700,
+    );
+    final amountHeight = _invoiceTextHeight(
+      _money(bill.amount),
+      width: 133,
+      fontSize: 16,
+      fontWeight: FontWeight.w800,
+    );
+    return math.max(
+      48,
+      math.max(leftHeight, math.max(shareHeight, amountHeight)) + 16,
+    );
+  }
+
+  double _invoiceBillContinuationHeight(
+    SplitBillShareModel share,
+    List<SplitParticipantModel> participants,
+    String ownerName,
+    AppLocalizations tr,
+  ) {
+    return math.max(
+      28,
+      _invoiceTextHeight(
+            _invoiceBillShareLine(share, participants, ownerName, tr),
+            width: 308,
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+          ) +
+          12,
+    );
+  }
+
+  String _invoiceBillShareLine(
+    SplitBillShareModel share,
+    List<SplitParticipantModel> participants,
+    String ownerName,
+    AppLocalizations tr,
+  ) {
+    final name = share.contactId == null
+        ? ownerName
+        : participants
+                  .where((person) => person.contactId == share.contactId)
+                  .map((person) => person.contactName ?? tr.unknown)
+                  .firstOrNull ??
+              tr.unknown;
+    return '$name: ${_money(SplitBillAllocation.toRupees(share.amountPaise))}';
   }
 
   void _drawBillTableText(
@@ -3246,190 +4053,21 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
     const fontSize = 16.0;
     final columnLeft = rect.left + rect.width * leftFactor;
     final columnWidth = rect.width * widthFactor;
-    _drawText(
+    final textHeight = _invoiceTextHeight(
+      text,
+      width: columnWidth,
+      fontSize: fontSize,
+      fontWeight: isHeader ? FontWeight.w800 : FontWeight.w700,
+    );
+    _drawWrappedInvoiceText(
       canvas,
       text,
-      Offset(columnLeft, rect.top + (rect.height - fontSize * 1.2) / 2),
+      Offset(columnLeft, rect.top + (rect.height - textHeight) / 2),
+      width: columnWidth,
       fontSize: fontSize,
       fontWeight: isHeader ? FontWeight.w800 : FontWeight.w700,
       color: color,
-      maxWidth: columnWidth,
-      textAlign: alignRight ? TextAlign.right : TextAlign.left,
-    );
-  }
-
-  void _drawParticipantInvoiceTableHeader(
-    Canvas canvas,
-    Rect rect,
-    Color fill,
-    Color lineColor,
-    Color mutedColor,
-    AppLocalizations tr,
-  ) {
-    _drawRoundedRect(canvas, rect, fill, radius: 12, strokeColor: lineColor);
-    _drawParticipantTableVerticals(canvas, rect, lineColor);
-    _drawParticipantTableText(
-      canvas,
-      rect,
-      tr.personSmall,
-      0.02,
-      0.28,
-      mutedColor,
-      isHeader: true,
-    );
-    _drawParticipantTableText(
-      canvas,
-      rect,
-      tr.shareAmount,
-      0.33,
-      0.13,
-      mutedColor,
-      isHeader: true,
-      alignRight: true,
-    );
-    _drawParticipantTableText(
-      canvas,
-      rect,
-      tr.paid,
-      0.49,
-      0.13,
-      mutedColor,
-      isHeader: true,
-      alignRight: true,
-    );
-    _drawParticipantTableText(
-      canvas,
-      rect,
-      tr.settled,
-      0.65,
-      0.13,
-      mutedColor,
-      isHeader: true,
-      alignRight: true,
-    );
-    _drawParticipantTableText(
-      canvas,
-      rect,
-      tr.balance,
-      0.81,
-      0.17,
-      mutedColor,
-      isHeader: true,
-      alignRight: true,
-    );
-  }
-
-  void _drawParticipantInvoiceTableRow(
-    Canvas canvas,
-    Rect rect,
-    SplitParticipantModel participant,
-    double remaining,
-    Color rowColor,
-    Color textColor,
-    Color mutedColor,
-    Color lineColor,
-    String ownerName,
-    bool? userReceives,
-    AppLocalizations tr, {
-    String? statusOverride,
-  }) {
-    _drawParticipantTableVerticals(canvas, rect, lineColor);
-    _drawHorizontalLine(canvas, rect.left, rect.right, rect.bottom, lineColor);
-    final balanceText =
-        statusOverride ??
-        (remaining <= 0
-            ? tr.settled
-            : userReceives == false
-            ? tr.personPays(ownerName)
-            : tr.paysPerson(ownerName));
-
-    _drawParticipantTableText(
-      canvas,
-      rect,
-      participant.contactName ?? tr.unknown,
-      0.02,
-      0.28,
-      textColor,
-      isHeader: true,
-    );
-    _drawParticipantTableText(
-      canvas,
-      rect,
-      _money(participant.shareAmount),
-      0.33,
-      0.13,
-      textColor,
-      alignRight: true,
-    );
-    _drawParticipantTableText(
-      canvas,
-      rect,
-      _money(participant.expensePaid),
-      0.49,
-      0.13,
-      textColor,
-      alignRight: true,
-    );
-    _drawParticipantTableText(
-      canvas,
-      rect,
-      _money(participant.paid),
-      0.65,
-      0.13,
-      mutedColor,
-      alignRight: true,
-    );
-    _drawParticipantTableText(
-      canvas,
-      rect,
-      statusOverride != null
-          ? balanceText
-          : (remaining <= 0
-                ? balanceText
-                : '$balanceText ${_money(remaining)}'),
-      0.81,
-      0.17,
-      rowColor,
-      isHeader: true,
-      alignRight: true,
-      fontSize: remaining <= 0 ? 17 : 15,
-    );
-  }
-
-  void _drawParticipantTableVerticals(Canvas canvas, Rect rect, Color color) {
-    for (final factor in [0.31, 0.47, 0.63, 0.79]) {
-      _drawVerticalLine(
-        canvas,
-        rect.left + rect.width * factor,
-        rect.top,
-        rect.bottom,
-        color,
-      );
-    }
-  }
-
-  void _drawParticipantTableText(
-    Canvas canvas,
-    Rect rect,
-    String text,
-    double leftFactor,
-    double widthFactor,
-    Color color, {
-    bool isHeader = false,
-    bool alignRight = false,
-    double fontSize = 16,
-  }) {
-    final columnLeft = rect.left + rect.width * leftFactor;
-    final columnWidth = rect.width * widthFactor;
-    _drawText(
-      canvas,
-      text,
-      Offset(columnLeft, rect.top + (rect.height - fontSize * 1.2) / 2),
-      fontSize: fontSize,
-      fontWeight: isHeader ? FontWeight.w800 : FontWeight.w700,
-      color: color,
-      maxWidth: columnWidth,
-      textAlign: alignRight ? TextAlign.right : TextAlign.left,
+      align: alignRight ? TextAlign.right : TextAlign.left,
     );
   }
 
@@ -3467,6 +4105,8 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
       text: TextSpan(
         text: text,
         style: TextStyle(
+          fontFamily: 'ExportLatin',
+          fontFamilyFallback: const ['ExportDevanagari'],
           fontSize: fontSize,
           fontWeight: fontWeight,
           color: color,
@@ -3478,6 +4118,56 @@ class _SplitDetailScreenState extends State<SplitDetailScreen> {
       ellipsis: '...',
       textAlign: textAlign,
     )..layout(maxWidth: maxWidth ?? double.infinity);
+    painter.paint(canvas, offset);
+  }
+
+  double _invoiceTextHeight(
+    String value, {
+    required double width,
+    required double fontSize,
+    FontWeight fontWeight = FontWeight.w500,
+  }) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: value,
+        style: TextStyle(
+          fontFamily: 'ExportLatin',
+          fontFamilyFallback: const ['ExportDevanagari'],
+          fontSize: fontSize,
+          fontWeight: fontWeight,
+          height: 1.2,
+        ),
+      ),
+      textDirection: ui.TextDirection.ltr,
+    )..layout(maxWidth: width);
+    return painter.height;
+  }
+
+  void _drawWrappedInvoiceText(
+    Canvas canvas,
+    String value,
+    Offset offset, {
+    required double width,
+    required double fontSize,
+    required FontWeight fontWeight,
+    required Color color,
+    TextAlign align = TextAlign.left,
+  }) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: value,
+        style: TextStyle(
+          fontFamily: 'ExportLatin',
+          fontFamilyFallback: const ['ExportDevanagari'],
+          fontSize: fontSize,
+          fontWeight: fontWeight,
+          color: color,
+          height: 1.2,
+        ),
+      ),
+      textDirection: ui.TextDirection.ltr,
+      textAlign: align,
+    )..layout(maxWidth: width);
     painter.paint(canvas, offset);
   }
 

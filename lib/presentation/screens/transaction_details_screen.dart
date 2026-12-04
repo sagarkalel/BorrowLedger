@@ -14,6 +14,8 @@ import '../../core/utils/currency_formatter.dart';
 import '../../core/utils/shared_expense_mode.dart';
 import 'add_transaction_screen.dart';
 import 'split_detail_screen.dart';
+import '../../data/models/receipt_attachment_model.dart';
+import '../widgets/receipt_attachment_section.dart';
 
 class TransactionDetailsScreen extends StatelessWidget {
   final TransactionModel transaction;
@@ -81,9 +83,7 @@ class TransactionDetailsScreen extends StatelessWidget {
                       : transaction.isCash
                       ? Icons.currency_rupee
                       : Icons.shopping_bag,
-                  label: transaction.isSplit
-                      ? tr.split
-                      : categoryLabel,
+                  label: transaction.isSplit ? tr.split : categoryLabel,
                   color: categoryColor,
                   isDark: isDark,
                 ),
@@ -199,7 +199,9 @@ class TransactionDetailsScreen extends StatelessWidget {
                       ? tr.youPaidForPerson(
                           transaction.contactName ?? tr.unknown,
                         )
-                      : tr.personPaidForMe(transaction.contactName ?? tr.unknown),
+                      : tr.personPaidForMe(
+                          transaction.contactName ?? tr.unknown,
+                        ),
                   isDark: isDark,
                 )
               else ...[
@@ -354,6 +356,17 @@ class TransactionDetailsScreen extends StatelessWidget {
                 isDark: isDark,
               ),
             ],
+            if (!transaction.isSplit &&
+                !transaction.isSettlement &&
+                [
+                  AppConstants.categoryCash,
+                  AppConstants.categoryUdhari,
+                  AppConstants.categorySharedSpend,
+                ].contains(transaction.category))
+              ReceiptAttachmentSection(
+                ownerType: ReceiptAttachmentOwnerType.transaction,
+                ownerId: transaction.id,
+              ),
 
             const SizedBox(height: 20),
 
@@ -500,10 +513,7 @@ class TransactionDetailsScreen extends StatelessWidget {
     );
   }
 
-  String _sharedCategoryLabel(
-    AppLocalizations tr,
-    SharedExpenseMode mode,
-  ) {
+  String _sharedCategoryLabel(AppLocalizations tr, SharedExpenseMode mode) {
     switch (mode) {
       case SharedExpenseMode.paidOnBehalf:
         return tr.onBehalf;

@@ -85,6 +85,13 @@ Map<String, dynamic> _paymentEvent({
 }
 
 void main() {
+  test('format four accepts older group rows with zero adjustments', () {
+    final rows = SettingsDrawer.parseBackupRowsForTesting(
+      jsonEncode(_backup(format: 4)),
+    );
+    expect(rows['split_expenses']!.single['total_amount'], 200.0);
+  });
+
   test(
     'new backup accepts balanced obligations and preserved contact balance',
     () {

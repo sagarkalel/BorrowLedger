@@ -11,11 +11,17 @@ class PdfReportTheme {
     final fontData = await rootBundle.load(
       'assets/fonts/NotoSansDevanagari-Regular.ttf',
     );
-    final font = pw.Font.ttf(fontData);
+    final latinRegularData = await rootBundle.load(
+      'assets/fonts/Roboto-Regular.ttf',
+    );
+    final latinMediumData = await rootBundle.load(
+      'assets/fonts/Roboto-Medium.ttf',
+    );
+    final devanagari = pw.Font.ttf(fontData);
     return _theme = pw.ThemeData.withFont(
-      base: font,
-      bold: font,
-      fontFallback: [font],
+      base: pw.Font.ttf(latinRegularData),
+      bold: pw.Font.ttf(latinMediumData),
+      fontFallback: [devanagari],
     );
   }
 }

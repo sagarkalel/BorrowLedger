@@ -8,6 +8,8 @@ import '../../core/utils/currency_formatter.dart';
 import '../../data/models/expense_model.dart';
 import 'app_dialog_components.dart';
 import 'app_list_avatar.dart';
+import '../../data/models/receipt_attachment_model.dart';
+import 'receipt_attachment_section.dart';
 
 /// Compact expense details bottom sheet.
 class ExpenseDetailsBottomSheet extends StatelessWidget {
@@ -69,6 +71,10 @@ class ExpenseDetailsBottomSheet extends StatelessWidget {
                   const SizedBox(height: 12),
                   _buildDescriptionSection(context, tr),
                 ],
+                ReceiptAttachmentSection(
+                  ownerType: ReceiptAttachmentOwnerType.expense,
+                  ownerId: expense.id,
+                ),
 
                 const SizedBox(height: 18),
 

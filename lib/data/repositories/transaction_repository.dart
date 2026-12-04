@@ -587,6 +587,7 @@ class TransactionRepository {
     int? offset,
     TransactionSortOption sortOption =
         TransactionSortOption.transactionDateDesc,
+    sqflite.DatabaseExecutor? executor,
   }) async {
     final args = <dynamic>[];
     final sql = _buildContactActivitySql(
@@ -613,7 +614,9 @@ class TransactionRepository {
       }
     }
 
-    final maps = await _dbHelper.rawQuery(rangeSql.toString(), args);
+    final maps =
+        await (executor?.rawQuery(rangeSql.toString(), args) ??
+            _dbHelper.rawQuery(rangeSql.toString(), args));
     return maps.map(TransactionModel.fromMap).toList();
   }
 
@@ -626,6 +629,7 @@ class TransactionRepository {
     int? offset,
     TransactionSortOption sortOption =
         TransactionSortOption.transactionDateDesc,
+    sqflite.DatabaseExecutor? executor,
   }) async {
     final transactions = await getContactActivityByDateRange(
       contactId,
@@ -633,6 +637,7 @@ class TransactionRepository {
       end,
       category: category,
       sortOption: sortOption,
+      executor: executor,
     );
     final items = transactions
         .map(ContactActivityItem.transaction)
@@ -643,6 +648,7 @@ class TransactionRepository {
         contactId,
         start: start,
         end: end,
+        executor: executor,
       );
       items.addAll(settlements.map(ContactActivityItem.settlement));
     }
@@ -685,6 +691,7 @@ class TransactionRepository {
     int contactId, {
     DateTime? start,
     DateTime? end,
+    sqflite.DatabaseExecutor? executor,
   }) async {
     final where = <String>['cs.contact_id = ?'];
     final args = <dynamic>[contactId];
@@ -694,12 +701,15 @@ class TransactionRepository {
       args.add(end.toIso8601String());
     }
 
-    final rows = await _dbHelper.rawQuery('''
+    final sql =
+        '''
       SELECT cs.*, c.name AS contact_name, c.phone AS contact_phone, c.avatar AS contact_avatar
       FROM contact_settlements cs
       LEFT JOIN contacts c ON c.id = cs.contact_id
       WHERE ${where.join(' AND ')}
-      ''', args);
+      ''';
+    final rows =
+        await (executor?.rawQuery(sql, args) ?? _dbHelper.rawQuery(sql, args));
     return rows.map(ContactSettlementModel.fromMap).toList();
   }
 
@@ -708,6 +718,7 @@ class TransactionRepository {
     String? searchQuery,
     DateTime? start,
     DateTime? end,
+    sqflite.DatabaseExecutor? executor,
   }) async {
     final where = <String>[];
     final args = <dynamic>[];
@@ -735,12 +746,15 @@ class TransactionRepository {
     }
 
     final whereSql = where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}';
-    final rows = await _dbHelper.rawQuery('''
+    final sql =
+        '''
       SELECT cs.*, c.name AS contact_name, c.phone AS contact_phone, c.avatar AS contact_avatar
       FROM contact_settlements cs
       LEFT JOIN contacts c ON c.id = cs.contact_id
       $whereSql
-      ''', args);
+      ''';
+    final rows =
+        await (executor?.rawQuery(sql, args) ?? _dbHelper.rawQuery(sql, args));
     return rows.map(ContactSettlementModel.fromMap).toList();
   }
 
@@ -877,6 +891,7 @@ class TransactionRepository {
     String? searchQuery,
     int? limit,
     int? offset,
+    sqflite.DatabaseExecutor? executor,
   }) async {
     final args = <dynamic>[];
     final sql = _buildLedgerActivitySql(
@@ -904,7 +919,9 @@ class TransactionRepository {
       }
     }
 
-    final maps = await _dbHelper.rawQuery(rangeSql.toString(), args);
+    final maps =
+        await (executor?.rawQuery(rangeSql.toString(), args) ??
+            _dbHelper.rawQuery(rangeSql.toString(), args));
     return maps.map(TransactionModel.fromMap).toList();
   }
 
@@ -918,6 +935,7 @@ class TransactionRepository {
     int? offset,
     TransactionSortOption sortOption =
         TransactionSortOption.transactionDateDesc,
+    sqflite.DatabaseExecutor? executor,
   }) async {
     final transactions = await getLedgerActivityByDateRange(
       start,
@@ -925,6 +943,7 @@ class TransactionRepository {
       category: category,
       type: type,
       searchQuery: searchQuery,
+      executor: executor,
     );
     final items = transactions
         .map(ContactActivityItem.transaction)
@@ -936,6 +955,7 @@ class TransactionRepository {
         searchQuery: searchQuery,
         start: start,
         end: end,
+        executor: executor,
       );
       items.addAll(settlements.map(ContactActivityItem.settlement));
     }
@@ -994,6 +1014,7 @@ class TransactionRepository {
     String? category,
     String? type,
     String? searchQuery,
+    sqflite.DatabaseExecutor? executor,
   }) async {
     final normalizedCategory = category == 'cash_udhari' ? null : category;
     final search = searchQuery?.trim();
@@ -1021,17 +1042,19 @@ class TransactionRepository {
       args.addAll([searchTerm, searchTerm, searchTerm, searchTerm]);
     }
 
-    final result = await _dbHelper.rawQuery(
-      '''
+    final sql =
+        '''
       SELECT
         COALESCE(SUM(CASE WHEN t.type = ? THEN t.amount ELSE 0 END), 0) -
         COALESCE(SUM(CASE WHEN t.type = ? THEN t.amount ELSE 0 END), 0) AS opening_balance
       FROM transactions t
       LEFT JOIN contacts c ON t.contact_id = c.id
       WHERE ${whereConditions.join(' AND ')}
-      ''',
-      [AppConstants.typeLend, AppConstants.typeBorrow, ...args],
-    );
+      ''';
+    final queryArgs = [AppConstants.typeLend, AppConstants.typeBorrow, ...args];
+    final result =
+        await (executor?.rawQuery(sql, queryArgs) ??
+            _dbHelper.rawQuery(sql, queryArgs));
 
     return (result.first['opening_balance'] as num?)?.toDouble() ?? 0.0;
   }
@@ -1040,6 +1063,7 @@ class TransactionRepository {
     int contactId,
     DateTime before, {
     String? category,
+    sqflite.DatabaseExecutor? executor,
   }) async {
     final whereConditions = <String>[
       'contact_id = ?',
@@ -1053,18 +1077,75 @@ class TransactionRepository {
       args.add(category);
     }
 
-    final result = await _dbHelper.rawQuery(
-      '''
+    final sql =
+        '''
       SELECT
         COALESCE(SUM(CASE WHEN type = ? THEN amount ELSE 0 END), 0) -
         COALESCE(SUM(CASE WHEN type = ? THEN amount ELSE 0 END), 0) AS opening_balance
       FROM transactions
       WHERE ${whereConditions.join(' AND ')}
-      ''',
-      [AppConstants.typeLend, AppConstants.typeBorrow, ...args],
-    );
+      ''';
+    final queryArgs = [AppConstants.typeLend, AppConstants.typeBorrow, ...args];
+    final result =
+        await (executor?.rawQuery(sql, queryArgs) ??
+            _dbHelper.rawQuery(sql, queryArgs));
 
     return (result.first['opening_balance'] as num?)?.toDouble() ?? 0.0;
+  }
+
+  /// Reads the statement rows and opening balance from the same database view.
+  Future<({List<ContactActivityItem> activities, double openingBalance})>
+  getLedgerStatementSnapshot(
+    DateTime start,
+    DateTime end, {
+    String? category,
+    String? type,
+    String? searchQuery,
+  }) => _dbHelper.transaction((txn) async {
+    final activities = await getLedgerActivityItemsByDateRange(
+      start,
+      end,
+      category: category,
+      type: type,
+      searchQuery: searchQuery,
+      executor: txn,
+    );
+    final openingBalance = await getLedgerOpeningBalanceBefore(
+      start,
+      category: category,
+      type: type,
+      searchQuery: searchQuery,
+      executor: txn,
+    );
+    return (activities: activities, openingBalance: openingBalance);
+  });
+
+  Future<({List<ContactActivityItem> activities, double openingBalance})>
+  getContactStatementSnapshot(
+    int? contactId,
+    DateTime start,
+    DateTime end, {
+    String? category,
+  }) {
+    if (contactId == null) {
+      return getLedgerStatementSnapshot(start, end, category: category);
+    }
+    return _dbHelper.transaction((txn) async {
+      final activities = await getContactActivityItemsByDateRange(
+        contactId,
+        start,
+        end,
+        category: category,
+        executor: txn,
+      );
+      final openingBalance = await getContactOpeningBalanceBefore(
+        contactId,
+        start,
+        category: category,
+        executor: txn,
+      );
+      return (activities: activities, openingBalance: openingBalance);
+    });
   }
 
   Future<Map<String, dynamic>> getContactActivityStats(int contactId) async {

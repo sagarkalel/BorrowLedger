@@ -1,9 +1,13 @@
 import 'package:borrow_ledger/core/constants/app_functions.dart';
 import 'package:borrow_ledger/core/utils/currency_formatter.dart';
 import 'package:borrow_ledger/core/utils/split_bill_allocation.dart';
+import 'package:borrow_ledger/core/utils/split_receipt_allocation.dart';
+import 'package:borrow_ledger/core/utils/split_receipt_breakdown.dart';
 import 'package:borrow_ledger/core/utils/form_input_utils.dart';
 import 'package:borrow_ledger/core/utils/split_settlement_calculator.dart';
 import 'package:borrow_ledger/data/models/split_model.dart';
+import 'package:borrow_ledger/core/services/receipt_attachment_service.dart';
+import 'package:borrow_ledger/data/models/receipt_attachment_model.dart';
 import 'package:borrow_ledger/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -23,7 +27,10 @@ import '../widgets/app_pill_badge.dart';
 import '../widgets/custom_text_field.dart';
 import '../widgets/group_payment_coverage_summary.dart';
 import '../widgets/person_picker_sheet.dart';
+import '../widgets/receipt_adjustment_dialog.dart';
+import '../widgets/receipt_attachment_editor.dart';
 import '../widgets/split_user_share_summary.dart';
+import '../widgets/split_receipt_share_breakdown.dart';
 
 class _SettlementRouteStep {
   final String fromName;
@@ -51,10 +58,16 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
   final _formKey = GlobalKey<FormState>();
   final _titleController = TextEditingController();
   final _descriptionController = TextEditingController();
+  final _discountController = TextEditingController();
+  final _gstController = TextEditingController();
 
   DateTime _selectedDate = DateTime.now();
   final List<ParticipantData> _participants = [];
   final List<BillData> _bills = [];
+  int? _gstBillId;
+  String _discountMode = SplitExpenseModel.discountAmount;
+  int? _checkoutPayerContactId;
+  bool _checkoutPayerChosen = false;
   bool _splitEqually = true;
   bool _saving = false;
   bool get _isPerBill =>
@@ -62,6 +75,9 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
       widget.split!.allocationMode == SplitExpenseModel.perBillAllocation;
   String _settlementRouteMode = AppConstants.splitRouteOptimized;
   int? _settlementMediatorContactId;
+  ReceiptAttachmentModel? _existingReceipt;
+  ReceiptAttachmentDraft? _receiptDraft;
+  bool _removeExistingReceipt = false;
 
   @override
   void initState() {
@@ -71,6 +87,15 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
     if (widget.split != null) {
       _titleController.text = widget.split!.title;
       _descriptionController.text = widget.split!.description ?? '';
+      _discountMode = widget.split!.discountMode;
+      _discountController.text =
+          _discountMode == SplitExpenseModel.discountPercent
+          ? (widget.split!.discountInput / 100).toStringAsFixed(2)
+          : SplitBillAllocation.toRupees(
+              widget.split!.discountInput,
+            ).toStringAsFixed(2);
+      _checkoutPayerContactId = widget.split!.checkoutPayerContactId;
+      _checkoutPayerChosen = widget.split!.checkoutPayerChosen;
       _selectedDate = widget.split!.date;
       _settlementRouteMode = widget.split!.settlementRouteMode;
       _settlementMediatorContactId = widget.split!.settlementMediatorContactId;
@@ -95,6 +120,7 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
       }
 
       _initializeBillsFromSplit(widget.split!);
+      _loadExistingReceipt(widget.split!.id);
 
       if (_settlementRouteMode == AppConstants.splitRouteMediator &&
           _settlementMediatorContactId != null &&
@@ -112,6 +138,12 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
         _addPrefilledContact();
       });
     }
+  }
+
+  Future<void> _loadExistingReceipt(int? id) async {
+    if (id == null) return;
+    final attachment = await ReceiptAttachmentService.instance.getForSplit(id);
+    if (mounted) setState(() => _existingReceipt = attachment);
   }
 
   Future<void> _addPrefilledContact() async {
@@ -133,9 +165,16 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
 
   void _initializeBillsFromSplit(SplitExpenseModel split) {
     final bills = split.bills ?? const <SplitBillModel>[];
+    final gst = bills
+        .where((bill) => bill.kind == SplitBillModel.gstKind)
+        .firstOrNull;
+    if (gst != null) {
+      _gstBillId = gst.id;
+      _gstController.text = gst.amount.toStringAsFixed(2);
+    }
     if (bills.isNotEmpty) {
       _bills.addAll(
-        bills.map((bill) {
+        bills.where((bill) => bill.kind != SplitBillModel.gstKind).map((bill) {
           ContactModel? paidByContact;
           if (!bill.paidByUser && bill.paidByContactId != null) {
             for (final participant in _participants) {
@@ -153,6 +192,7 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
           return BillData(
             id: bill.id,
             title: bill.title,
+            kind: bill.kind,
             amount: bill.amount,
             paidByUser: bill.paidByUser || paidByContact == null,
             paidByContact: paidByContact,
@@ -216,6 +256,8 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
   void dispose() {
     _titleController.dispose();
     _descriptionController.dispose();
+    _discountController.dispose();
+    _gstController.dispose();
     super.dispose();
   }
 
@@ -463,6 +505,18 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
                   maxLength: 200,
                 ),
               ),
+              const SizedBox(height: 8),
+              ReceiptAttachmentEditor(
+                existing: _existingReceipt,
+                draft: _receiptDraft,
+                removeExisting: _removeExistingReceipt,
+                onDraftChanged: (draft) =>
+                    setState(() => _receiptDraft = draft),
+                onRemoveExisting: () =>
+                    setState(() => _removeExistingReceipt = true),
+                onUndoRemoveExisting: () =>
+                    setState(() => _removeExistingReceipt = false),
+              ),
               const SizedBox(height: 2),
             ],
           ),
@@ -601,7 +655,10 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
                   _buildBillTile(_bills[index], index),
             ),
             const SizedBox(height: 7),
-            _buildBillTotalSummary(context, tr),
+            if (_isPerBill)
+              _buildBillSummary(context, tr)
+            else
+              _buildBillTotalSummary(context, tr),
           ],
         ],
       ),
@@ -747,12 +804,7 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(
-                          children: [
-                            Expanded(child: identityRow()),
-                            if (!stacked) ...[const SizedBox(width: 8), amount],
-                          ],
-                        ),
+                        identityRow(),
                         if (stacked)
                           Align(
                             alignment: Alignment.centerRight,
@@ -765,6 +817,7 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
                       ],
                     ),
                   ),
+                  if (!stacked) ...[const SizedBox(width: 8), amount],
                   const SizedBox(width: 4),
                   removeButton,
                 ],
@@ -778,7 +831,7 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
 
   Widget _buildBillTotalSummary(BuildContext context, AppLocalizations tr) {
     final colorScheme = Theme.of(context).colorScheme;
-    final total = CurrencyFormatter.format(_totalAmount);
+    final total = CurrencyFormatter.format(_itemSubtotal);
     final amountStyle = TextStyle(
       fontSize: 14,
       fontWeight: FontWeight.w900,
@@ -843,28 +896,412 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
               ],
             );
           }
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              totalRow,
-              if (_isPerBill) ...[
-                const SizedBox(height: 5),
-                Text(
-                  tr.shareAmount,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                _buildCompactShareGrid(tr),
-              ],
-            ],
-          );
+          return totalRow;
         },
       ),
     );
+  }
+
+  Widget _buildBillSummary(BuildContext context, AppLocalizations tr) {
+    final receiptPreview = _receiptPreview;
+    final receiptError = receiptPreview == null ? _receiptError : null;
+    final breakdown = receiptPreview == null
+        ? null
+        : SplitReceiptBreakdown.fromReceipt(
+            receiptPreview.split,
+            receiptPreview.bills,
+            receiptPreview.participants,
+          );
+    final payerIds = _bills
+        .map((bill) => bill.paidByUser ? null : bill.paidByContact?.id)
+        .toSet();
+    final hasAdjustment = _discountInput > 0 || _gstPaise > 0;
+    final colorScheme = Theme.of(context).colorScheme;
+    return AppDialogNotice(
+      key: const ValueKey('group-bill-summary'),
+      color: AppTheme.splitColor,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  tr.billSummary,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+                ),
+              ),
+              IconButton(
+                key: const ValueKey('group-summary-info'),
+                tooltip: tr.receiptAdjustmentsHelp,
+                icon: const Icon(Icons.info_outline_rounded, size: 18),
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (dialogContext) => AlertDialog(
+                    title: Text(tr.billSummary),
+                    content: Text(tr.receiptAdjustmentsHelp),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(dialogContext),
+                        child: Text(tr.ok),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          _buildSummaryAmountRow(
+            tr.itemsSubtotal,
+            CurrencyFormatter.format(_itemSubtotal),
+          ),
+          const SizedBox(height: 3),
+          _buildDiscountSummaryRow(tr, receiptPreview),
+          const SizedBox(height: 3),
+          _buildGstSummaryRow(tr),
+          if (hasAdjustment && payerIds.length > 1) ...[
+            const SizedBox(height: 8),
+            _buildCheckoutPayerRow(tr),
+          ],
+          const Divider(height: 17),
+          _buildSummaryAmountRow(
+            tr.totalAmount,
+            receiptPreview == null
+                ? '—'
+                : CurrencyFormatter.format(receiptPreview.split.totalAmount),
+            strong: true,
+          ),
+          if (receiptError != null) ...[
+            const SizedBox(height: 5),
+            Text(receiptError, style: TextStyle(color: colorScheme.error)),
+          ],
+          if (receiptPreview != null) ...[
+            const SizedBox(height: 7),
+            Text(
+              tr.shareAmount,
+              style: Theme.of(context).textTheme.labelMedium,
+            ),
+            const SizedBox(height: 2),
+            _buildCompactShareGrid(tr, receiptPreview),
+            if (breakdown != null)
+              SplitReceiptShareBreakdown(
+                rows: breakdown,
+                participantNames: {
+                  for (final person in _participants)
+                    if (person.contact.id != null)
+                      person.contact.id!: person.contact.name,
+                },
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSummaryAmountRow(
+    String label,
+    String amount, {
+    bool strong = false,
+  }) {
+    final style = strong
+        ? Theme.of(
+            context,
+          ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900)
+        : Theme.of(context).textTheme.bodyMedium;
+    return LayoutBuilder(
+      builder: (context, constraints) => Row(
+        children: [
+          Expanded(child: Text(label, style: style)),
+          const SizedBox(width: 8),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.55),
+            child: Text(
+              amount,
+              textAlign: TextAlign.end,
+              style: style?.copyWith(
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDiscountSummaryRow(
+    AppLocalizations tr,
+    SplitReceiptResult? receiptPreview,
+  ) {
+    final active = _discountInput > 0;
+    final calculated = receiptPreview?.split.discountAmountPaise;
+    final value = active
+        ? calculated == null
+              ? '—'
+              : '-${CurrencyFormatter.format(SplitBillAllocation.toRupees(calculated))}'
+        : '+ ${tr.add}';
+    final rate = active && _discountMode == SplitExpenseModel.discountPercent
+        ? '${(_discountInput / 100).toStringAsFixed(_discountInput % 100 == 0 ? 0 : 2)}%'
+        : null;
+    return _buildTappableSummaryRow(
+      key: ValueKey(active ? 'group-edit-discount' : 'group-add-discount'),
+      label: tr.discountAmount,
+      value: value,
+      subtitle: rate,
+      isEmpty: !active,
+      semanticLabel: active ? '${tr.discountAmount}: $value' : tr.addDiscount,
+      onTap: () => _showAdjustmentDialog(isDiscount: true),
+    );
+  }
+
+  Widget _buildGstSummaryRow(AppLocalizations tr) {
+    final active = _gstPaise > 0;
+    final value = active
+        ? '+${CurrencyFormatter.format(SplitBillAllocation.toRupees(_gstPaise))}'
+        : '+ ${tr.add}';
+    return _buildTappableSummaryRow(
+      key: ValueKey(active ? 'group-edit-gst' : 'group-add-gst'),
+      label: tr.gstAmount,
+      value: value,
+      isEmpty: !active,
+      semanticLabel: active ? '${tr.gstAmount}: $value' : tr.addGst,
+      onTap: () => _showAdjustmentDialog(isDiscount: false),
+    );
+  }
+
+  Widget _buildTappableSummaryRow({
+    required Key key,
+    required String label,
+    required String value,
+    required String semanticLabel,
+    required VoidCallback onTap,
+    String? subtitle,
+    bool isEmpty = false,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Semantics(
+      button: true,
+      label: semanticLabel,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          key: key,
+          borderRadius: BorderRadius.circular(8),
+          onTap: onTap,
+          child: LayoutBuilder(
+            builder: (context, constraints) => ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 35),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Wrap(
+                          spacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(label),
+                            if (!isEmpty)
+                              Icon(
+                                Icons.edit_outlined,
+                                size: 14,
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                          ],
+                        ),
+                        if (subtitle != null)
+                          Text(
+                            subtitle,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: colorScheme.onSurfaceVariant),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: constraints.maxWidth * 0.55,
+                    ),
+                    child: Text(
+                      value,
+                      textAlign: TextAlign.end,
+                      style: TextStyle(
+                        color: isEmpty
+                            ? colorScheme.primary
+                            : colorScheme.onSurface,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showAdjustmentDialog({required bool isDiscount}) async {
+    final tr = AppLocalizations.of(context)!;
+    final payerIds = _bills
+        .map((bill) => bill.paidByUser ? null : bill.paidByContact?.id)
+        .toSet();
+    final requiresPayer = payerIds.length > 1;
+    final result = await showDialog<ReceiptAdjustmentResult>(
+      context: context,
+      builder: (_) => ReceiptAdjustmentDialog(
+        isDiscount: isDiscount,
+        initialInput: isDiscount ? _discountInput : _gstPaise,
+        initialMode: _discountMode,
+        initialPayerContactId: _checkoutPayerContactId,
+        initialPayerChosen: _checkoutPayerChosen,
+        requirePayer: requiresPayer,
+        showOldGstReminder:
+            !isDiscount && widget.split != null && _gstBillId == null,
+        payerOptions: [
+          ReceiptPayerOption(null, tr.you),
+          for (final person in _participants)
+            if (person.contact.id != null)
+              ReceiptPayerOption(person.contact.id, person.contact.name),
+        ],
+        validate: (input, mode, payerId, payerChosen) {
+          try {
+            _createReceipt(
+              discountModeOverride: isDiscount ? mode : null,
+              discountInputOverride: isDiscount ? input : null,
+              gstPaiseOverride: isDiscount ? null : input,
+              checkoutPayerContactIdOverride: payerId,
+              overrideCheckoutPayer: true,
+              checkoutPayerChosenOverride: payerChosen,
+            );
+            return null;
+          } on FormatException catch (error) {
+            return error.message;
+          }
+        },
+      ),
+    );
+    if (!mounted || result == null) return;
+    setState(() {
+      if (isDiscount) {
+        _discountMode = result.discountMode;
+        _discountController.text = result.input == 0
+            ? ''
+            : (result.input / 100).toStringAsFixed(2);
+      } else {
+        _gstController.text = result.input == 0
+            ? ''
+            : SplitBillAllocation.toRupees(result.input).toStringAsFixed(2);
+      }
+      if (requiresPayer) {
+        _checkoutPayerChosen = result.checkoutPayerChosen;
+        _checkoutPayerContactId = result.checkoutPayerContactId;
+      } else {
+        _checkoutPayerChosen = false;
+        _checkoutPayerContactId = null;
+      }
+      if (_discountInput == 0 && _gstPaise == 0) {
+        _checkoutPayerChosen = false;
+        _checkoutPayerContactId = null;
+      }
+      _recalculatePerBillShares();
+    });
+  }
+
+  Widget _buildCheckoutPayerRow(AppLocalizations tr) {
+    String value = tr.selectPayer;
+    if (_checkoutPayerChosen) {
+      if (_checkoutPayerContactId == null) {
+        value = tr.you;
+      } else {
+        for (final person in _participants) {
+          if (person.contact.id == _checkoutPayerContactId) {
+            value = person.contact.name;
+            break;
+          }
+        }
+      }
+    }
+    return _buildTappableSummaryRow(
+      key: const ValueKey('group-checkout-payer'),
+      label: tr.checkoutPayer,
+      value: value,
+      isEmpty: !_checkoutPayerChosen,
+      semanticLabel: '${tr.checkoutPayer}: $value',
+      onTap: _showCheckoutPayerDialog,
+    );
+  }
+
+  Future<void> _showCheckoutPayerDialog() async {
+    final tr = AppLocalizations.of(context)!;
+    String? dialogError;
+    final options = [
+      ReceiptPayerOption(null, tr.you),
+      for (final person in _participants)
+        if (person.contact.id != null)
+          ReceiptPayerOption(person.contact.id, person.contact.name),
+    ];
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          scrollable: true,
+          title: Text(tr.checkoutPayer),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (dialogError != null)
+                Text(
+                  dialogError!,
+                  style: TextStyle(
+                    color: Theme.of(dialogContext).colorScheme.error,
+                  ),
+                ),
+              for (final option in options)
+                ListTile(
+                  title: Text(option.name),
+                  onTap: () {
+                    try {
+                      _createReceipt(
+                        checkoutPayerContactIdOverride: option.contactId,
+                        overrideCheckoutPayer: true,
+                        checkoutPayerChosenOverride: true,
+                      );
+                      Navigator.pop(dialogContext, option.key);
+                    } on FormatException catch (error) {
+                      setDialogState(() => dialogError = error.message);
+                    }
+                  },
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(tr.cancel),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || selected == null) return;
+    setState(() {
+      _checkoutPayerChosen = true;
+      _checkoutPayerContactId = selected == 'you'
+          ? null
+          : int.parse(selected.substring('contact:'.length));
+      _recalculatePerBillShares();
+    });
   }
 
   Widget _buildParticipantsHeader(BuildContext context, AppLocalizations tr) {
@@ -1027,12 +1464,25 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
     );
   }
 
-  Widget _buildCompactShareGrid(AppLocalizations tr) {
+  Widget _buildCompactShareGrid(
+    AppLocalizations tr,
+    SplitReceiptResult receipt,
+  ) {
     final colorScheme = Theme.of(context).colorScheme;
+    final participantSharePaise = receipt.participants.fold<int>(
+      0,
+      (sum, person) => sum + SplitBillAllocation.toPaise(person.shareAmount),
+    );
+    final userSharePaise =
+        SplitBillAllocation.toPaise(receipt.split.totalAmount) -
+        participantSharePaise;
     final entries = <MapEntry<String, double>>[
-      MapEntry(tr.you, _calculateCurrentUserShare()),
-      for (final participant in _participants)
-        MapEntry(participant.contact.name, participant.shareAmount),
+      MapEntry(tr.you, SplitBillAllocation.toRupees(userSharePaise)),
+      for (var index = 0; index < _participants.length; index++)
+        MapEntry(
+          _participants[index].contact.name,
+          receipt.participants[index].shareAmount,
+        ),
     ];
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1632,6 +2082,7 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
   }
 
   List<_SettlementRouteStep> _buildSettlementRoutePreview(AppLocalizations tr) {
+    if (_isPerBill && _receiptPreview == null) return [];
     final totalAmount = _totalAmount;
     if (totalAmount <= 0 || _participants.isEmpty) return [];
 
@@ -1805,22 +2256,13 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
         );
       }
     }
-    final totals = <int, int>{};
-    for (final bill in _bills) {
-      for (final share in bill.shares) {
-        final id = share.contactId;
-        if (id == null) continue;
-        totals.update(
-          id,
-          (value) => value + share.amountPaise,
-          ifAbsent: () => share.amountPaise,
-        );
-      }
-    }
-    for (final participant in _participants) {
-      participant.shareAmount = SplitBillAllocation.toRupees(
-        totals[participant.contact.id] ?? 0,
-      );
+    final preview = _receiptPreview;
+    if (preview == null) return;
+    for (var index = 0; index < _participants.length; index++) {
+      _participants[index].shareAmount =
+          preview.participants[index].shareAmount;
+      _participants[index].expensePaid =
+          preview.participants[index].expensePaid;
     }
   }
 
@@ -1870,6 +2312,10 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
             .toList();
       }
       _participants.removeAt(index);
+      if (_checkoutPayerChosen && _checkoutPayerContactId == id) {
+        _checkoutPayerChosen = false;
+        _checkoutPayerContactId = null;
+      }
       if (_settlementMediatorContactId == id) {
         _settlementRouteMode = AppConstants.splitRouteOptimized;
         _settlementMediatorContactId = null;
@@ -1888,10 +2334,121 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
   }
 
   double get _totalAmount {
-    return _bills.fold<double>(0, (sum, bill) => sum + bill.amount);
+    return _isPerBill
+        ? _receiptPreview?.split.totalAmount ?? _itemSubtotal
+        : _itemSubtotal;
+  }
+
+  double get _itemSubtotal =>
+      _bills.fold<double>(0, (sum, bill) => sum + bill.amount);
+
+  int get _discountInput {
+    final text = _discountController.text.trim();
+    return text.isEmpty ? 0 : SplitBillAllocation.parsePaise(text) ?? -1;
+  }
+
+  int get _gstPaise {
+    final text = _gstController.text.trim();
+    return text.isEmpty ? 0 : SplitBillAllocation.parsePaise(text) ?? -1;
+  }
+
+  SplitReceiptResult _createReceipt({
+    String? discountModeOverride,
+    int? discountInputOverride,
+    int? gstPaiseOverride,
+    int? checkoutPayerContactIdOverride,
+    bool overrideCheckoutPayer = false,
+    bool? checkoutPayerChosenOverride,
+  }) {
+    final gst = gstPaiseOverride ?? _gstPaise;
+    final discount = discountInputOverride ?? _discountInput;
+    final payerChosen = checkoutPayerChosenOverride ?? _checkoutPayerChosen;
+    if (gst < 0) throw const FormatException('Enter a valid GST amount.');
+    final payers = _bills
+        .map((bill) => bill.paidByUser ? null : bill.paidByContact?.id)
+        .toSet();
+    if ((discount > 0 || gst > 0) && payers.length > 1 && !payerChosen) {
+      throw const FormatException('Choose who paid at checkout.');
+    }
+    final hasAdjustment = discount > 0 || gst > 0;
+    final selectedPayer = overrideCheckoutPayer
+        ? checkoutPayerContactIdOverride
+        : _checkoutPayerContactId;
+    final checkoutPayer = hasAdjustment
+        ? payers.length == 1
+              ? payers.single
+              : selectedPayer
+        : null;
+    final split = SplitExpenseModel(
+      id: widget.split?.id,
+      title: _titleController.text.trim().isEmpty
+          ? 'Group expense'
+          : _titleController.text.trim(),
+      totalAmount: 0,
+      paidByUser: 0,
+      date: _selectedDate,
+      status: widget.split?.status ?? AppConstants.statusPending,
+      allocationMode: SplitExpenseModel.perBillAllocation,
+      discountMode: discountModeOverride ?? _discountMode,
+      discountInput: discount,
+      checkoutPayerContactId: checkoutPayer,
+      checkoutPayerChosen: hasAdjustment && (payerChosen || payers.length == 1),
+    );
+    final bills = _bills
+        .map((bill) => bill.toModel(widget.split?.id ?? 0, _selectedDate))
+        .toList();
+    if (gst > 0) {
+      bills.add(
+        SplitBillModel(
+          id: _gstBillId,
+          splitId: widget.split?.id ?? 0,
+          title: 'GST',
+          kind: SplitBillModel.gstKind,
+          amount: SplitBillAllocation.toRupees(gst),
+          paidByUser: checkoutPayer == null,
+          paidByContactId: checkoutPayer,
+          date: _selectedDate,
+          splitEqually: false,
+          shares: const [],
+        ),
+      );
+    }
+    final participants = _participants
+        .map(
+          (person) => SplitParticipantModel(
+            splitId: widget.split?.id ?? 0,
+            contactId: person.contact.id!,
+            shareAmount: person.shareAmount,
+            expensePaid: person.expensePaid,
+            paid: person.paidAmount,
+            status: AppConstants.statusPending,
+          ),
+        )
+        .toList();
+    return SplitReceiptAllocation.calculate(split, bills, participants);
+  }
+
+  SplitReceiptResult? get _receiptPreview {
+    if (!_isPerBill || _bills.isEmpty || _participants.isEmpty) return null;
+    try {
+      return _createReceipt();
+    } on FormatException {
+      return null;
+    }
+  }
+
+  String? get _receiptError {
+    if (!_isPerBill || _bills.isEmpty || _participants.isEmpty) return null;
+    try {
+      _createReceipt();
+      return null;
+    } on FormatException catch (error) {
+      return error.message;
+    }
   }
 
   double get _paidByUser {
+    if (_isPerBill) return _receiptPreview?.split.paidByUser ?? 0;
     return _bills.fold<double>(
       0,
       (sum, bill) => bill.paidByUser ? sum + bill.amount : sum,
@@ -1908,6 +2465,10 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
   }
 
   void _syncParticipantPaymentsFromBills() {
+    if (_isPerBill) {
+      _recalculatePerBillShares();
+      return;
+    }
     for (final participant in _participants) {
       participant.expensePaid = _bills.fold<double>(0, (sum, bill) {
         if (bill.paidByUser) return sum;
@@ -2294,36 +2855,21 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
         return;
       }
 
-      final totalAmount = _totalAmount;
+      SplitReceiptResult? receipt;
       if (_isPerBill) {
         try {
-          SplitBillAllocation.validateBills(
-            _bills
-                .map(
-                  (bill) => bill.toModel(widget.split?.id ?? 0, _selectedDate),
-                )
-                .toList(),
-            _participants
-                .map(
-                  (p) => SplitParticipantModel(
-                    splitId: widget.split?.id ?? 0,
-                    contactId: p.contact.id!,
-                    shareAmount: p.shareAmount,
-                    status: AppConstants.statusPending,
-                  ),
-                )
-                .toList(),
-          );
+          receipt = _createReceipt();
         } on FormatException catch (error) {
           showFailureSnackbar(context, error.message);
           return;
         }
       }
-      final paidByUser = _paidByUser;
+      final totalAmount = receipt?.split.totalAmount ?? _totalAmount;
+      final paidByUser = receipt?.split.paidByUser ?? _paidByUser;
       final totalPaidByParticipants = _totalPaidByParticipants;
       final totalPaidForExpense = paidByUser + totalPaidByParticipants;
 
-      if (totalPaidForExpense > totalAmount + 0.01) {
+      if (!_isPerBill && totalPaidForExpense > totalAmount + 0.01) {
         showFailureSnackbar(
           context,
           tr.paidTotalExceedsBills(
@@ -2333,7 +2879,7 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
         return;
       }
 
-      if ((totalPaidForExpense - totalAmount).abs() > 0.01) {
+      if (!_isPerBill && (totalPaidForExpense - totalAmount).abs() > 0.01) {
         showFailureSnackbar(
           context,
           tr.billAmountStillUnassigned(
@@ -2359,11 +2905,17 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
         title: _titleController.text.trim(),
         totalAmount: totalAmount,
         paidByUser: paidByUser,
+        discountMode:
+            receipt?.split.discountMode ?? SplitExpenseModel.discountAmount,
+        discountInput: receipt?.split.discountInput ?? 0,
+        discountAmountPaise: receipt?.split.discountAmountPaise ?? 0,
+        checkoutPayerContactId: receipt?.split.checkoutPayerContactId,
+        checkoutPayerChosen: receipt?.split.checkoutPayerChosen ?? false,
         description: _descriptionController.text.trim().isEmpty
             ? null
             : _descriptionController.text.trim(),
         date: _selectedDate,
-        status: AppConstants.statusPending,
+        status: widget.split?.status ?? AppConstants.statusPending,
         allocationMode: _isPerBill
             ? SplitExpenseModel.perBillAllocation
             : SplitExpenseModel.legacyAllocation,
@@ -2387,39 +2939,66 @@ class _AddSplitScreenState extends State<AddSplitScreen> {
             : null,
       );
 
-      final participants = _participants.map((p) {
-        final amountToSettle = (p.shareAmount - p.expensePaid).abs();
-        final isSettled = amountToSettle <= 0 || p.paidAmount >= amountToSettle;
-        return SplitParticipantModel(
-          splitId: widget.split?.id ?? 0,
-          contactId: p.contact.id!,
-          shareAmount: p.shareAmount,
-          expensePaid: p.expensePaid,
-          paid: p.paidAmount,
-          status: isSettled
-              ? AppConstants.statusPaid
-              : AppConstants.statusPending,
-        );
-      }).toList();
+      final participants =
+          receipt?.participants ??
+          _participants.map((p) {
+            final amountToSettle = (p.shareAmount - p.expensePaid).abs();
+            final isSettled =
+                amountToSettle <= 0 || p.paidAmount >= amountToSettle;
+            return SplitParticipantModel(
+              splitId: widget.split?.id ?? 0,
+              contactId: p.contact.id!,
+              shareAmount: p.shareAmount,
+              expensePaid: p.expensePaid,
+              paid: p.paidAmount,
+              status: isSettled
+                  ? AppConstants.statusPaid
+                  : AppConstants.statusPending,
+            );
+          }).toList();
 
-      final bills = _bills
-          .map((bill) => bill.toModel(widget.split?.id ?? 0, _selectedDate))
-          .toList();
+      final bills =
+          receipt?.bills ??
+          _bills
+              .map((bill) => bill.toModel(widget.split?.id ?? 0, _selectedDate))
+              .toList();
 
       final splitCubit = context.read<SplitCubit>();
       setState(() => _saving = true);
-      bool succeeded;
+      int? savedSplitId;
       if (widget.split == null) {
-        succeeded = await splitCubit.createSplit(split, participants, bills);
+        savedSplitId = await splitCubit.createSplit(split, participants, bills);
       } else {
-        succeeded = await splitCubit.updateSplit(split, participants, bills);
+        savedSplitId = await splitCubit.updateSplit(split, participants, bills);
       }
 
       if (!mounted) return;
-      setState(() => _saving = false);
-      if (succeeded) {
+      if (savedSplitId != null) {
+        var receiptFailed = false;
+        try {
+          if (_receiptDraft != null) {
+            await ReceiptAttachmentService.instance.saveForOwner(
+              type: ReceiptAttachmentOwnerType.split,
+              ownerId: savedSplitId,
+              draft: _receiptDraft!,
+            );
+          } else if (_removeExistingReceipt) {
+            await ReceiptAttachmentService.instance.removeForOwner(
+              ReceiptAttachmentOwnerType.split,
+              savedSplitId,
+            );
+          }
+        } catch (_) {
+          receiptFailed = true;
+        }
+        if (!mounted) return;
+        setState(() => _saving = false);
+        if (receiptFailed) {
+          showFailureSnackbar(context, tr.receiptAttachmentFailed);
+        }
         Navigator.pop(context, true);
       } else {
+        setState(() => _saving = false);
         showFailureSnackbar(
           context,
           splitCubit.state.error ?? tr.saveGroupExpenseFailed,
@@ -2962,6 +3541,7 @@ class ParticipantData {
 class BillData {
   final int? id;
   String title;
+  String kind;
   double amount;
   bool paidByUser;
   ContactModel? paidByContact;
@@ -2974,6 +3554,7 @@ class BillData {
   BillData({
     this.id,
     required this.title,
+    this.kind = SplitBillModel.itemKind,
     required this.amount,
     required this.paidByUser,
     this.paidByContact,
@@ -2988,6 +3569,7 @@ class BillData {
     id: id,
     splitId: splitId,
     title: title,
+    kind: kind,
     amount: amount,
     paidByUser: paidByUser,
     paidByContactId: paidByUser ? null : paidByContact?.id,

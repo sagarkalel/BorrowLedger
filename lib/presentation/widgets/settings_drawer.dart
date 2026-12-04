@@ -8,6 +8,8 @@ import 'package:archive/archive_io.dart';
 import 'package:borrow_ledger/core/constants/app_functions.dart';
 import 'package:borrow_ledger/core/services/backup_file_service.dart';
 import 'package:borrow_ledger/core/services/backup_crypto_service.dart';
+import 'package:borrow_ledger/core/services/receipt_attachment_service.dart';
+import 'package:borrow_ledger/data/models/receipt_attachment_model.dart';
 import 'package:borrow_ledger/core/services/app_info_service.dart';
 import 'package:borrow_ledger/core/services/app_lock_service.dart';
 import 'package:borrow_ledger/core/services/upi_service.dart';
@@ -43,8 +45,15 @@ import '../cubit/theme_cubit.dart';
 class _ParsedBackup {
   final Map<String, List<Map<String, dynamic>>> rows;
   final Directory? extractedAvatarDirectory;
+  final Directory? extractedReceiptDirectory;
+  final Map<int, File> extractedReceiptFiles;
 
-  const _ParsedBackup({required this.rows, this.extractedAvatarDirectory});
+  const _ParsedBackup({
+    required this.rows,
+    this.extractedAvatarDirectory,
+    this.extractedReceiptDirectory,
+    this.extractedReceiptFiles = const {},
+  });
 }
 
 class SettingsDrawer extends StatefulWidget {
@@ -92,9 +101,11 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
     'udhari_items',
     'udhari_quantities',
     'shared_spend_purposes',
+    'receipt_attachments',
   ];
 
   static const List<String> _backupDeleteOrder = [
+    'receipt_attachments',
     'split_review_audit',
     'contact_settlement_effects',
     'split_payment_events',
@@ -887,7 +898,7 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
     final backupFormat = decoded['backup_format'] is int
         ? decoded['backup_format'] as int
         : 1;
-    if (backupFormat > 3 || backupFormat < 1) {
+    if (backupFormat > 5 || backupFormat < 1) {
       throw const FormatException('This backup format is not supported.');
     }
     if (backupFormat >= 3 &&
@@ -899,6 +910,9 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
           'split_review_audit',
         ].any((table) => data[table] is! List)) {
       throw const FormatException('Backup is missing settlement records.');
+    }
+    if (backupFormat >= 5 && data['receipt_attachments'] is! List) {
+      throw const FormatException('Backup is missing receipt attachments.');
     }
     final rowsByTable = <String, List<Map<String, dynamic>>>{};
     for (final table in _backupInsertOrder) {
@@ -921,6 +935,7 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
     }
 
     SplitBillAllocation.validateBackupRows(rowsByTable);
+    if (backupFormat >= 5) _validateReceiptAttachmentRows(rowsByTable);
     final obligations = rowsByTable['split_obligations'] ?? const [];
     final obligationIds = obligations.map((row) => row['id']).toSet();
     final participantSplitById = {
@@ -1245,6 +1260,84 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
     return rowsByTable;
   }
 
+  static void _validateReceiptAttachmentRows(
+    Map<String, List<Map<String, dynamic>>> rows,
+  ) {
+    final expenseIds = (rows['expenses'] ?? const [])
+        .map((row) => row['id'])
+        .toSet();
+    final transactionRows = {
+      for (final row in rows['transactions'] ?? const []) row['id']: row,
+    };
+    final splitIds = (rows['split_expenses'] ?? const [])
+        .map((row) => row['id'])
+        .toSet();
+    final ids = <int>{};
+    for (final row in rows['receipt_attachments'] ?? const []) {
+      final id = row['id'];
+      if (id is! int || !ids.add(id)) {
+        throw const FormatException('Backup has invalid receipt records.');
+      }
+      final owners = [
+        row['expense_id'],
+        row['transaction_id'],
+        row['split_id'],
+      ];
+      if (owners.where((value) => value != null).length != 1) {
+        throw const FormatException('Backup receipt owner is invalid.');
+      }
+      final owner = owners.singleWhere((value) => value != null);
+      final validOwner = row['expense_id'] != null
+          ? expenseIds.contains(owner)
+          : row['split_id'] != null
+          ? splitIds.contains(owner)
+          : transactionRows.containsKey(owner);
+      if (!validOwner ||
+          row['byte_size'] is! int ||
+          (row['byte_size'] as int) <= 0 ||
+          (row['byte_size'] as int) > ReceiptAttachmentConfig.maxFileBytes) {
+        throw const FormatException('Backup receipt record is invalid.');
+      }
+      final mime = row['mime_type'];
+      final extension = mime == 'application/pdf'
+          ? 'pdf'
+          : mime == 'image/jpeg'
+          ? 'jpg'
+          : null;
+      final displayName = row['display_name'];
+      if (extension == null ||
+          row['relative_path'] != 'receipts/$id.$extension' ||
+          displayName is! String ||
+          displayName.isEmpty ||
+          displayName.length > 120 ||
+          displayName.contains('/') ||
+          displayName.contains(r'\') ||
+          RegExp(r'[\u0000-\u001f]').hasMatch(displayName) ||
+          !displayName.toLowerCase().endsWith('.$extension')) {
+        throw const FormatException('Backup receipt path is invalid.');
+      }
+      if (row['transaction_id'] != null) {
+        final transaction = transactionRows[owner] as Map?;
+        final category = transaction?['transaction_category'];
+        if (![
+              AppConstants.categoryCash,
+              AppConstants.categoryUdhari,
+              AppConstants.categorySharedSpend,
+            ].contains(category) ||
+            transaction?['is_settlement'] == 1 ||
+            transaction?['source_type'] == AppConstants.sourceTypeSplit ||
+            (transaction?['source_type'] is String &&
+                (transaction?['source_type'] as String).startsWith(
+                  'contact_settlement',
+                ))) {
+          throw const FormatException(
+            'Backup receipt transaction owner is invalid.',
+          );
+        }
+      }
+    }
+  }
+
   Future<_ParsedBackup> _parseBackupBytes(
     Uint8List bytes,
     String fileName,
@@ -1252,7 +1345,13 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
     final extension = fileName.toLowerCase();
     if (extension.endsWith(AppConstants.jsonExtension)) {
       final jsonString = utf8.decode(bytes);
-      return _ParsedBackup(rows: _parseBackupRows(jsonString));
+      final rows = _parseBackupRows(jsonString);
+      if ((rows['receipt_attachments'] ?? const []).isNotEmpty) {
+        throw const FormatException(
+          'This backup contains receipts but is missing its archive files.',
+        );
+      }
+      return _ParsedBackup(rows: rows);
     }
 
     if (!extension.endsWith(AppConstants.backupExtension) &&
@@ -1261,6 +1360,25 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
     }
 
     final archive = ZipDecoder().decodeBytes(bytes, verify: true);
+    return _parseBackupArchive(archive);
+  }
+
+  Future<_ParsedBackup> _parseBackupFile(File file, String fileName) async {
+    final extension = fileName.toLowerCase();
+    if (!extension.endsWith(AppConstants.backupExtension) &&
+        !extension.endsWith('.zip')) {
+      throw const FormatException('Selected file is not a valid backup.');
+    }
+    final input = InputFileStream(file.path);
+    try {
+      final archive = ZipDecoder().decodeStream(input, verify: true);
+      return await _parseBackupArchive(archive);
+    } finally {
+      input.close();
+    }
+  }
+
+  Future<_ParsedBackup> _parseBackupArchive(Archive archive) async {
     final dataEntry = archive.findFile('data.json');
     if (dataEntry == null) {
       throw const FormatException('Backup file is missing app data.');
@@ -1273,30 +1391,108 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
       '${tempRoot.path}/borrowledger_avatar_import_${DateTime.now().microsecondsSinceEpoch}',
     );
     await tempAvatarDir.create(recursive: true);
-
-    var extractedCount = 0;
-    final avatarService = ContactAvatarService.instance;
-    for (final entry in archive.files) {
-      if (!entry.isFile || !entry.name.startsWith('avatars/')) continue;
-      final fileName = entry.name.substring('avatars/'.length);
-      if (!avatarService.isSafeArchiveAvatarName(fileName)) {
-        throw const FormatException('Backup contains an unsafe avatar file.');
+    Directory? extractedAvatarDirectory;
+    Directory? extractedReceiptDirectory;
+    final extractedReceiptFiles = <int, File>{};
+    try {
+      var extractedCount = 0;
+      final avatarService = ContactAvatarService.instance;
+      for (final entry in archive.files) {
+        if (!entry.isFile || !entry.name.startsWith('avatars/')) continue;
+        final fileName = entry.name.substring('avatars/'.length);
+        if (!avatarService.isSafeArchiveAvatarName(fileName)) {
+          throw const FormatException('Backup contains an unsafe avatar file.');
+        }
+        if (entry.size > ContactAvatarService.maxImportAvatarBytes) continue;
+        final content = entry.content;
+        if (content.isEmpty) continue;
+        final outFile = File('${tempAvatarDir.path}/$fileName');
+        await outFile.writeAsBytes(content, flush: true);
+        extractedCount++;
       }
-      final content = entry.content;
-      if (content.isEmpty ||
-          content.length > ContactAvatarService.maxImportAvatarBytes) {
-        continue;
+      if (extractedCount > 0) {
+        extractedAvatarDirectory = tempAvatarDir;
+      } else {
+        await tempAvatarDir.delete(recursive: true);
       }
-      final outFile = File('${tempAvatarDir.path}/$fileName');
-      await outFile.writeAsBytes(content, flush: true);
-      extractedCount++;
-    }
 
-    if (extractedCount == 0) {
-      await tempAvatarDir.delete(recursive: true);
-      return _ParsedBackup(rows: rows);
+      final receiptRows = rows['receipt_attachments'] ?? const [];
+      if (receiptRows.isNotEmpty) {
+        extractedReceiptDirectory = Directory(
+          '${tempRoot.path}/borrowledger_receipt_import_${DateTime.now().microsecondsSinceEpoch}',
+        );
+        await extractedReceiptDirectory.create(recursive: true);
+        final expectedPaths = receiptRows
+            .map((row) => row['relative_path'] as String)
+            .toSet();
+        final archivedReceiptPaths = archive.files
+            .where(
+              (entry) => entry.isFile && entry.name.startsWith('receipts/'),
+            )
+            .map((entry) => entry.name)
+            .toList();
+        if (archivedReceiptPaths.length != expectedPaths.length ||
+            archivedReceiptPaths.toSet().length !=
+                archivedReceiptPaths.length ||
+            archivedReceiptPaths.toSet().difference(expectedPaths).isNotEmpty) {
+          throw const FormatException(
+            'Backup receipt files do not match their records.',
+          );
+        }
+        for (final row in receiptRows) {
+          final id = row['id'] as int;
+          final archivePath = row['relative_path'] as String;
+          final entry = archive.findFile(archivePath);
+          if (entry == null ||
+              !entry.isFile ||
+              entry.size != row['byte_size'] ||
+              entry.size > ReceiptAttachmentConfig.maxFileBytes) {
+            throw const FormatException(
+              'Backup receipt file is missing or too large.',
+            );
+          }
+          final content = entry.content;
+          final mime = row['mime_type'];
+          final validSignature = mime == 'application/pdf'
+              ? content.length >= 5 &&
+                    String.fromCharCodes(content.take(5)) == '%PDF-'
+              : content.length >= 3 &&
+                    content[0] == 0xff &&
+                    content[1] == 0xd8 &&
+                    content[2] == 0xff;
+          if (!validSignature || content.length != row['byte_size']) {
+            throw const FormatException('Backup receipt file is damaged.');
+          }
+          final extension = mime == 'application/pdf' ? 'pdf' : 'jpg';
+          final outFile = File(
+            '${extractedReceiptDirectory.path}/$id.$extension',
+          );
+          await outFile.writeAsBytes(content, flush: true);
+          extractedReceiptFiles[id] = outFile;
+        }
+      } else if (archive.files.any(
+        (entry) => entry.isFile && entry.name.startsWith('receipts/'),
+      )) {
+        throw const FormatException(
+          'Backup contains unreferenced receipt files.',
+        );
+      }
+      return _ParsedBackup(
+        rows: rows,
+        extractedAvatarDirectory: extractedAvatarDirectory,
+        extractedReceiptDirectory: extractedReceiptDirectory,
+        extractedReceiptFiles: extractedReceiptFiles,
+      );
+    } catch (_) {
+      if (await tempAvatarDir.exists()) {
+        await tempAvatarDir.delete(recursive: true);
+      }
+      if (extractedReceiptDirectory != null &&
+          await extractedReceiptDirectory.exists()) {
+        await extractedReceiptDirectory.delete(recursive: true);
+      }
+      rethrow;
     }
-    return _ParsedBackup(rows: rows, extractedAvatarDirectory: tempAvatarDir);
   }
 
   Future<String?> _askForBackupPassword({required bool importing}) {
@@ -1339,6 +1535,9 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
       return tr.backupTamperedOrInvalid;
     }
     if (error is FormatException) {
+      if (error.message.toLowerCase().contains('receipt')) {
+        return tr.receiptBackupIssue;
+      }
       return error.message;
     }
 
@@ -1441,6 +1640,8 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
 
     final tr = AppLocalizations.of(context)!;
     var loadingShown = false;
+    Directory? workDirectory;
+    var transferOwnershipToDialog = false;
     try {
       final password = await _askForBackupPassword(importing: false);
       if (password == null) return;
@@ -1467,6 +1668,12 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
         }
         return tables;
       });
+      final tempRoot = await getTemporaryDirectory();
+      final backupWorkDirectory = Directory(
+        '${tempRoot.path}/borrowledger_backup_${DateTime.now().microsecondsSinceEpoch}',
+      );
+      workDirectory = backupWorkDirectory;
+      await backupWorkDirectory.create(recursive: true);
       final contacts = snapshot['contacts']!;
       final transactions = snapshot['transactions']!;
       final expenses = snapshot['expenses']!;
@@ -1482,11 +1689,34 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
       final udhariItems = snapshot['udhari_items']!;
       final udhariQuantities = snapshot['udhari_quantities']!;
       final sharedSpendPurposes = snapshot['shared_spend_purposes']!;
+      final receiptRows = <Map<String, Object?>>[];
+      final receiptFiles = <String, File>{};
+      for (final storedRow in snapshot['receipt_attachments']!) {
+        final attachment = ReceiptAttachmentModel.fromMap(storedRow);
+        final id = attachment.id;
+        if (id == null) {
+          throw const FormatException('A receipt record has no identifier.');
+        }
+        final file = await ReceiptAttachmentService.instance.resolveFile(
+          attachment,
+        );
+        if (file == null) {
+          throw const FormatException(
+            'A saved receipt file is missing. Reattach it before creating a backup.',
+          );
+        }
+        final extension = attachment.mimeType == 'application/pdf'
+            ? 'pdf'
+            : 'jpg';
+        final archivePath = 'receipts/$id.$extension';
+        receiptFiles[archivePath] = file;
+        receiptRows.add({...storedRow, 'relative_path': archivePath});
+      }
 
       final exportData = {
         'app': tr.appName,
         'version': AppInfoService.instance.fullVersion,
-        'backup_format': 3,
+        'backup_format': 5,
         'exported_at': DateTime.now().toIso8601String(),
         'data': {
           'contacts': contacts,
@@ -1504,6 +1734,7 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
           'udhari_items': udhariItems,
           'udhari_quantities': udhariQuantities,
           'shared_spend_purposes': sharedSpendPurposes,
+          'receipt_attachments': receiptRows,
         },
         'stats': {
           'total_transactions': transactions.length,
@@ -1517,11 +1748,12 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
         },
       };
 
-      developer.log('🔄 Converting to JSON...');
-      final jsonString = const JsonEncoder.withIndent('  ').convert(exportData);
-      developer.log('✅ JSON created, size: ${jsonString.length} chars');
-      final archive = Archive();
-      archive.addFile(ArchiveFile.string('data.json', jsonString));
+      developer.log('🔄 Preparing streaming archive...');
+      final dataJsonFile = File('${backupWorkDirectory.path}/data.json');
+      await dataJsonFile.writeAsString(
+        const JsonEncoder.withIndent('  ').convert(exportData),
+        flush: true,
+      );
 
       final avatarService = ContactAvatarService.instance;
       final avatarFiles = <String, File>{};
@@ -1537,44 +1769,48 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
         }
       }
 
-      for (final entry in avatarFiles.entries) {
-        final bytes = await entry.value.readAsBytes();
-        archive.addFile(
-          ArchiveFile('avatars/${entry.key}', bytes.length, bytes),
-        );
-      }
-
       final manifest = {
         'format': 'borrowledger_backup',
-        'format_version': 3,
+        'format_version': 5,
         'app_version': AppInfoService.instance.fullVersion,
         'exported_at': exportData['exported_at'],
         'avatar_count': avatarFiles.length,
+        'receipt_count': receiptFiles.length,
       };
-      archive.addFile(
-        ArchiveFile.string(
-          'manifest.json',
-          const JsonEncoder.withIndent('  ').convert(manifest),
-        ),
+      final manifestFile = File('${backupWorkDirectory.path}/manifest.json');
+      await manifestFile.writeAsString(
+        const JsonEncoder.withIndent('  ').convert(manifest),
+        flush: true,
       );
-
-      final encodedArchive = Uint8List.fromList(ZipEncoder().encode(archive));
-      final encryptedBackup = await _backupCryptoService.encrypt(
-        payload: encodedArchive,
-        password: password,
-      );
+      final zipFile = File('${backupWorkDirectory.path}/backup.zip');
+      final zipEncoder = ZipFileEncoder()..create(zipFile.path);
+      await zipEncoder.addFile(dataJsonFile, 'data.json');
+      await zipEncoder.addFile(manifestFile, 'manifest.json');
+      for (final entry in avatarFiles.entries) {
+        await zipEncoder.addFile(entry.value, 'avatars/${entry.key}');
+      }
+      for (final entry in receiptFiles.entries) {
+        await zipEncoder.addFile(entry.value, entry.key);
+      }
+      await zipEncoder.close();
       final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
       final fileName =
           '${AppConstants.exportFilePrefix}$timestamp${AppConstants.backupExtension}';
+      final encryptedFile = File('${backupWorkDirectory.path}/$fileName');
+      await _backupCryptoService.encryptFile(
+        input: zipFile,
+        output: encryptedFile,
+        password: password,
+      );
       developer.log('📝 File name: $fileName');
 
       if (!mounted) return;
       _dismissLoadingDialog();
       loadingShown = false;
 
-      final savedPath = await _backupFileService.saveBackup(
+      final savedPath = await _backupFileService.saveBackupFile(
         fileName: fileName,
-        bytes: encryptedBackup,
+        file: encryptedFile,
       );
       if (savedPath == null) {
         developer.log('ℹ️ Export cancelled by user');
@@ -1585,6 +1821,7 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
       if (!mounted) return;
 
       // Show success dialog
+      transferOwnershipToDialog = true;
       showDialog(
         context: context,
         builder: (context) => ExportSuccessDialog(
@@ -1593,16 +1830,30 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
           splitsCount: splits.length,
           expensesCount: expenses.length,
           onShare: () async {
-            Navigator.pop(context);
-            await _backupFileService.shareBackup(
-              fileName: fileName,
-              bytes: encryptedBackup,
-              text: tr.encryptedBackupShareWarning,
-              subject: tr.appName,
-            );
+            try {
+              await _backupFileService.shareBackupFile(
+                fileName: fileName,
+                file: encryptedFile,
+                text: tr.encryptedBackupShareWarning,
+                subject: tr.appName,
+              );
+              if (context.mounted) Navigator.pop(context);
+            } catch (error) {
+              if (context.mounted) {
+                showFailureSnackbar(context, '${tr.shareFailed}: $error');
+              }
+            }
           },
         ),
-      );
+      ).whenComplete(() async {
+        try {
+          if (await backupWorkDirectory.exists()) {
+            await backupWorkDirectory.delete(recursive: true);
+          }
+        } catch (error) {
+          developer.log('Temporary backup cleanup failed: $error');
+        }
+      });
     } catch (e, stackTrace) {
       developer.log('❌ Export failed: $e');
       developer.log('Stack trace: $stackTrace');
@@ -1619,6 +1870,16 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
           onPressed: _exportData,
         ),
       );
+    } finally {
+      if (!transferOwnershipToDialog && workDirectory != null) {
+        try {
+          if (await workDirectory.exists()) {
+            await workDirectory.delete(recursive: true);
+          }
+        } catch (error) {
+          developer.log('Temporary backup cleanup failed: $error');
+        }
+      }
     }
   }
 
@@ -1628,6 +1889,21 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
 
     final tr = AppLocalizations.of(context)!;
     var loadingShown = false;
+    File? decryptedArchiveFile;
+    File? encryptedSourceFile;
+    _ParsedBackup? parsedBackupForCleanup;
+    final stagedReceiptFiles = <File>[];
+    var databaseImportCommitted = false;
+    void showImportLoading() {
+      if (!mounted || loadingShown) return;
+      showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => AppLoadingDialog(message: tr.importingData),
+      );
+      loadingShown = true;
+    }
+
     try {
       // Pick file
       developer.log('📁 Opening file picker...');
@@ -1639,35 +1915,81 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
 
       developer.log('✅ File selected: ${selectedBackup.name}');
 
-      final selectedBytes = await selectedBackup.readBytes();
-      Uint8List bytesToParse = selectedBytes;
-      if (_backupCryptoService.isEncryptedEnvelope(selectedBytes)) {
+      _ParsedBackup? parsedBackup;
+      Uint8List? bytesToParse;
+      var usedEncryptedBackup = false;
+      final selectedFile = selectedBackup.path == null
+          ? null
+          : File(selectedBackup.path!);
+      if (selectedFile != null &&
+          await _backupCryptoService.isStreamingEnvelopeFile(selectedFile)) {
         final password = await _askForBackupPassword(importing: true);
         if (password == null) return;
-        bytesToParse = await _backupCryptoService.decrypt(
-          envelopeBytes: selectedBytes,
+        showImportLoading();
+        final temporaryDirectory = await getTemporaryDirectory();
+        decryptedArchiveFile = File(
+          '${temporaryDirectory.path}/borrowledger_import_${DateTime.now().microsecondsSinceEpoch}.zip',
+        );
+        await _backupCryptoService.decryptFile(
+          input: selectedFile,
+          output: decryptedArchiveFile,
           password: password,
         );
-      } else if (!await _confirmLegacyBackupImport()) {
-        return;
+        usedEncryptedBackup = true;
+        parsedBackup = await _parseBackupFile(
+          decryptedArchiveFile,
+          'inner.blbackup',
+        );
+      } else {
+        final selectedBytes = await selectedBackup.readBytes();
+        if (_backupCryptoService.isStreamingEnvelopeBytes(selectedBytes)) {
+          final password = await _askForBackupPassword(importing: true);
+          if (password == null) return;
+          showImportLoading();
+          final temporaryDirectory = await getTemporaryDirectory();
+          encryptedSourceFile = File(
+            '${temporaryDirectory.path}/borrowledger_import_source_${DateTime.now().microsecondsSinceEpoch}.blbackup',
+          );
+          await encryptedSourceFile.writeAsBytes(selectedBytes, flush: true);
+          decryptedArchiveFile = File(
+            '${temporaryDirectory.path}/borrowledger_import_${DateTime.now().microsecondsSinceEpoch}.zip',
+          );
+          await _backupCryptoService.decryptFile(
+            input: encryptedSourceFile,
+            output: decryptedArchiveFile,
+            password: password,
+          );
+          await encryptedSourceFile.delete();
+          encryptedSourceFile = null;
+          usedEncryptedBackup = true;
+          parsedBackup = await _parseBackupFile(
+            decryptedArchiveFile,
+            'inner.blbackup',
+          );
+        } else if (_backupCryptoService.isEncryptedEnvelope(selectedBytes)) {
+          final password = await _askForBackupPassword(importing: true);
+          if (password == null) return;
+          showImportLoading();
+          bytesToParse = await _backupCryptoService.decrypt(
+            envelopeBytes: selectedBytes,
+            password: password,
+          );
+          usedEncryptedBackup = true;
+        } else {
+          if (!await _confirmLegacyBackupImport()) return;
+          showImportLoading();
+          bytesToParse = selectedBytes;
+        }
       }
 
-      // Show loading only after the file is selected, unlocked, and accepted.
       if (!mounted) return;
-      showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (context) => AppLoadingDialog(message: tr.importingData),
-      );
-      loadingShown = true;
 
       developer.log('📖 Reading file...');
-      final parsedBackup = await _parseBackupBytes(
-        bytesToParse,
-        _backupCryptoService.isEncryptedEnvelope(selectedBytes)
-            ? 'inner.blbackup'
-            : selectedBackup.name,
+      parsedBackup ??= await _parseBackupBytes(
+        bytesToParse!,
+        usedEncryptedBackup ? 'inner.blbackup' : selectedBackup.name,
       );
+      parsedBackupForCleanup = parsedBackup;
       final backupRows = parsedBackup.rows;
       developer.log('✅ Backup parsed');
 
@@ -1692,6 +2014,7 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
       );
 
       await dbHelper.ensureSharedSpendPurposeTable();
+      stagedReceiptFiles.addAll(await _stageImportedReceiptFiles(parsedBackup));
       final db = await dbHelper.database;
       await db.transaction((txn) async {
         developer.log('🗑️ Clearing existing data...');
@@ -1716,6 +2039,12 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
           developer.log('✅ Split bill rows rebuilt');
         }
       });
+      databaseImportCommitted = true;
+      try {
+        await ReceiptAttachmentService.instance.cleanupOrphanedFiles();
+      } catch (error) {
+        developer.log('Receipt orphan cleanup after import failed: $error');
+      }
       if (parsedBackup.extractedAvatarDirectory != null) {
         await _replaceAvatarDirectoryFromImport(
           parsedBackup.extractedAvatarDirectory,
@@ -1753,6 +2082,64 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
         context,
         '${tr.importFailed}: ${_backupErrorMessage(e, tr)}',
       );
+    } finally {
+      try {
+        if (!databaseImportCommitted) {
+          for (final file in stagedReceiptFiles) {
+            if (await file.exists()) await file.delete();
+          }
+        }
+        final avatarDirectory =
+            parsedBackupForCleanup?.extractedAvatarDirectory;
+        final receiptDirectory =
+            parsedBackupForCleanup?.extractedReceiptDirectory;
+        if (avatarDirectory != null && await avatarDirectory.exists()) {
+          await avatarDirectory.delete(recursive: true);
+        }
+        if (receiptDirectory != null && await receiptDirectory.exists()) {
+          await receiptDirectory.delete(recursive: true);
+        }
+        if (decryptedArchiveFile != null &&
+            await decryptedArchiveFile.exists()) {
+          await decryptedArchiveFile.delete();
+        }
+        if (encryptedSourceFile != null && await encryptedSourceFile.exists()) {
+          await encryptedSourceFile.delete();
+        }
+      } catch (error) {
+        developer.log('Temporary import cleanup failed: $error');
+      }
+    }
+  }
+
+  Future<List<File>> _stageImportedReceiptFiles(_ParsedBackup backup) async {
+    final rows = backup.rows['receipt_attachments'] ?? const [];
+    if (rows.isEmpty) return const [];
+    final directory = await ReceiptAttachmentService.instance
+        .attachmentDirectory();
+    final staged = <File>[];
+    final generation = DateTime.now().microsecondsSinceEpoch;
+    try {
+      for (final row in rows) {
+        final id = row['id'] as int;
+        final source = backup.extractedReceiptFiles[id];
+        if (source == null || !await source.exists()) {
+          throw const FormatException('Backup receipt file is missing.');
+        }
+        final extension = row['mime_type'] == 'application/pdf' ? 'pdf' : 'jpg';
+        final fileName = 'receipt_import_${generation}_$id.$extension';
+        final target = File('${directory.path}/$fileName');
+        await source.copy(target.path);
+        staged.add(target);
+        row['relative_path'] =
+            '${ReceiptAttachmentConfig.directoryName}/$fileName';
+      }
+      return staged;
+    } catch (_) {
+      for (final file in staged) {
+        if (await file.exists()) await file.delete();
+      }
+      rethrow;
     }
   }
 
@@ -1930,6 +2317,7 @@ class _SettingsDrawerState extends State<SettingsDrawer> {
 
     try {
       await DatabaseHelper().clearAllData();
+      await ReceiptAttachmentService.instance.clearAllFiles();
 
       if (mounted) {
         Navigator.pop(context); // Close loading

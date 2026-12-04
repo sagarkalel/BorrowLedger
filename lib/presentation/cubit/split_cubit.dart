@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:developer';
 
 import 'package:borrow_ledger/data/models/split_model.dart';
+import 'package:borrow_ledger/core/services/receipt_attachment_service.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../core/utils/app_loading_delay.dart';
@@ -258,7 +259,7 @@ class SplitCubit extends Cubit<SplitState> {
   }
 
   /// Create a new split expense
-  Future<bool> createSplit(
+  Future<int?> createSplit(
     SplitExpenseModel split,
     List<SplitParticipantModel> participants, [
     List<SplitBillModel>? bills,
@@ -278,16 +279,16 @@ class SplitCubit extends Cubit<SplitState> {
         state.copyWith(successMessage: 'Group expense created successfully'),
       );
       await loadSplits();
-      return true;
+      return splitId;
     } catch (e) {
       log('SplitCubit: Error creating split - $e');
       emit(state.copyWith(error: 'Failed to create group expense: $e'));
-      return false;
+      return null;
     }
   }
 
   /// Update an existing split expense
-  Future<bool> updateSplit(
+  Future<int?> updateSplit(
     SplitExpenseModel split, [
     List<SplitParticipantModel>? participants,
     List<SplitBillModel>? bills,
@@ -301,11 +302,11 @@ class SplitCubit extends Cubit<SplitState> {
         state.copyWith(successMessage: 'Group expense updated successfully'),
       );
       await loadSplits();
-      return true;
+      return split.id;
     } catch (e) {
       log('SplitCubit: Error updating split - $e');
       emit(state.copyWith(error: 'Failed to update group expense: $e'));
-      return false;
+      return null;
     }
   }
 
@@ -314,6 +315,11 @@ class SplitCubit extends Cubit<SplitState> {
     log('SplitCubit: Deleting split ID: $id');
     try {
       await _repository.deleteSplit(id);
+      try {
+        await ReceiptAttachmentService.instance.cleanupOrphanedFiles();
+      } catch (error) {
+        log('Receipt cleanup after group expense deletion failed: $error');
+      }
       _hasSyncedSplitTransactions = true;
       log('SplitCubit: Split deleted successfully');
       emit(

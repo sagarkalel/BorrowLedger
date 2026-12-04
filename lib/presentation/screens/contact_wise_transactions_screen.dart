@@ -9,7 +9,9 @@ import 'package:borrow_ledger/core/utils/app_loading_delay.dart';
 import 'package:borrow_ledger/core/utils/currency_formatter.dart';
 import 'package:borrow_ledger/core/utils/form_input_utils.dart';
 import 'package:borrow_ledger/core/utils/pdf_report_theme.dart';
+import 'package:borrow_ledger/core/utils/pdf_report_text.dart';
 import 'package:borrow_ledger/core/utils/shared_expense_mode.dart';
+import 'package:borrow_ledger/core/utils/statement_export_activity.dart';
 import 'package:borrow_ledger/core/utils/transaction_sort_option.dart';
 import 'package:borrow_ledger/data/models/contact_activity_item.dart';
 import 'package:borrow_ledger/data/models/contact_model.dart';
@@ -83,8 +85,6 @@ class ContactWiseTransactionsScreen extends StatefulWidget {
 class _ContactWiseTransactionsScreenState
     extends State<ContactWiseTransactionsScreen> {
   static const int _pageSize = 20;
-  static const String _splitHistoryDescriptionPrefix = 'Split history: ';
-
   bool _isLoading = true;
   bool _isLoadingMore = false;
   bool _hasMoreData = true;
@@ -330,10 +330,7 @@ class _ContactWiseTransactionsScreenState
   }
 
   bool _isSplitHistoryOnly(TransactionModel transaction) {
-    return transaction.category == AppConstants.categorySplit &&
-        transaction.sourceType == AppConstants.sourceTypeSplit &&
-        transaction.description?.startsWith(_splitHistoryDescriptionPrefix) ==
-            true;
+    return StatementExportActivity.isGroupParticipation(transaction);
   }
 
   void _setCategoryFilter(String? category) {
@@ -1551,79 +1548,100 @@ class _ContactWiseTransactionsScreenState
     final contactName = widget.contactName ?? tr.allContacts;
     final contactPhone = widget.contactPhone;
     final repo = context.read<TransactionRepository>();
-    final periodItems = widget.contactId == null
-        ? _allTransactions
-              .where((transaction) => _matchesStatementFilter(transaction))
-              .where(
-                (transaction) =>
-                    !transaction.date.isBefore(range.start) &&
-                    !transaction.date.isAfter(range.end),
-              )
-              .map(ContactActivityItem.transaction)
-              .toList()
-        : await repo.getContactActivityItemsByDateRange(
-            widget.contactId!,
-            range.start,
-            range.end,
-            category: _filterCategory,
-          );
-    final openingBalance = widget.contactId == null
-        ? _netForTransactions(
-            _allTransactions
-                .where((transaction) => _matchesStatementFilter(transaction))
-                .where((transaction) => transaction.date.isBefore(range.start))
-                .toList(),
-          )
-        : await repo.getContactOpeningBalanceBefore(
-            widget.contactId!,
-            range.start,
-            category: _filterCategory,
-          );
-    final periodLent = _sumByType(periodItems, AppConstants.typeLend);
-    final periodBorrowed = _sumByType(periodItems, AppConstants.typeBorrow);
-    final closingBalance = openingBalance + periodLent - periodBorrowed;
+    final snapshot = await repo.getContactStatementSnapshot(
+      widget.contactId,
+      range.start,
+      range.end,
+      category: _filterCategory,
+    );
+    final periodItems = snapshot.activities;
+    final openingBalance = snapshot.openingBalance;
+    final periodLentPaise = StatementExportActivity.sumByTypePaise(
+      periodItems,
+      AppConstants.typeLend,
+    );
+    final periodBorrowedPaise = StatementExportActivity.sumByTypePaise(
+      periodItems,
+      AppConstants.typeBorrow,
+    );
+    final periodLent = periodLentPaise / 100;
+    final periodBorrowed = periodBorrowedPaise / 100;
+    final closingBalance =
+        ((openingBalance * 100).round() +
+            periodLentPaise -
+            periodBorrowedPaise) /
+        100;
     final statementFilter = _statementFilterLabel(tr);
     final generatedAt = DateTime.now();
     final pdfTheme = await PdfReportTheme.load();
     final pdf = pw.Document();
+    final header = await _statementHeader(
+      ownerName: ownerName,
+      contactName: contactName,
+      contactPhone: contactPhone,
+      range: range,
+      filterLabel: statementFilter,
+      generatedAt: generatedAt,
+      tr: tr,
+    );
+    final summary = await _statementSummaryGrid(
+      openingBalance: openingBalance,
+      periodLent: periodLent,
+      periodBorrowed: periodBorrowed,
+      closingBalance: closingBalance,
+      ownerName: ownerName,
+      tr: tr,
+    );
+    final table = periodItems.isEmpty
+        ? null
+        : await _statementTransactionTable(periodItems, ownerName, tr);
+    final activityHeading = await PdfReportText.build(
+      '${tr.transactions} (${periodItems.length})',
+      width: 530,
+      fontSize: 14,
+      bold: true,
+    );
+    final emptyMessage = await PdfReportText.build(
+      tr.noTransactionsInDateRange,
+      width: 500,
+    );
+    final hasGroupHistory = periodItems.any(
+      (item) =>
+          item.transaction != null &&
+          StatementExportActivity.isInformationalGroupRow(item.transaction!),
+    );
+    final groupHistoryNote = hasGroupHistory
+        ? await PdfReportText.build(
+            tr.groupHistoryBalanceNote,
+            width: 530,
+            fontSize: 9,
+          )
+        : null;
 
     pdf.addPage(
       pw.MultiPage(
+        maxPages: 500,
         pageTheme: _statementPageTheme(pdfTheme),
         build: (context) => [
-          _statementHeader(
-            ownerName: ownerName,
-            contactName: contactName,
-            contactPhone: contactPhone,
-            range: range,
-            filterLabel: statementFilter,
-            generatedAt: generatedAt,
-            tr: tr,
-          ),
+          header,
           pw.SizedBox(height: 16),
-          _statementSummaryGrid(
-            openingBalance: openingBalance,
-            periodLent: periodLent,
-            periodBorrowed: periodBorrowed,
-            closingBalance: closingBalance,
-            ownerName: ownerName,
-            tr: tr,
-          ),
+          summary,
           pw.SizedBox(height: 18),
-          pw.Text(
-            '${tr.transactions} (${periodItems.length})',
-            style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold),
-          ),
+          activityHeading,
           pw.SizedBox(height: 8),
           if (periodItems.isEmpty)
             pw.Container(
               width: double.infinity,
               padding: const pw.EdgeInsets.all(14),
               decoration: _statementBoxDecoration(PdfColors.grey200),
-              child: pw.Text(tr.noTransactionsInDateRange),
+              child: emptyMessage,
             )
           else
-            _statementTransactionTable(periodItems, ownerName, tr),
+            table!,
+          if (groupHistoryNote != null) ...[
+            pw.SizedBox(height: 8),
+            groupHistoryNote,
+          ],
         ],
       ),
     );
@@ -1639,7 +1657,7 @@ class _ContactWiseTransactionsScreenState
     return file;
   }
 
-  pw.Widget _statementHeader({
+  Future<pw.Widget> _statementHeader({
     required String ownerName,
     required String contactName,
     required String? contactPhone,
@@ -1647,7 +1665,7 @@ class _ContactWiseTransactionsScreenState
     required String filterLabel,
     required DateTime generatedAt,
     required AppLocalizations tr,
-  }) {
+  }) async {
     return pw.Container(
       width: double.infinity,
       padding: const pw.EdgeInsets.only(bottom: 14),
@@ -1661,23 +1679,24 @@ class _ContactWiseTransactionsScreenState
             child: pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
-                pw.Text(
+                await PdfReportText.build(
                   tr.borrowLedgerStatement,
-                  style: pw.TextStyle(
-                    fontSize: 24,
-                    fontWeight: pw.FontWeight.bold,
-                  ),
+                  width: 300,
+                  fontSize: 24,
+                  bold: true,
                 ),
                 pw.SizedBox(height: 10),
-                pw.Text(
+                await PdfReportText.build(
                   contactName,
-                  style: pw.TextStyle(
-                    fontSize: 13,
-                    fontWeight: pw.FontWeight.bold,
-                  ),
+                  width: 300,
+                  fontSize: 13,
+                  bold: true,
                 ),
                 if (contactPhone != null && contactPhone.trim().isNotEmpty)
-                  pw.Text('${tr.phone}: $contactPhone'),
+                  await PdfReportText.build(
+                    '${tr.phone}: $contactPhone',
+                    width: 300,
+                  ),
               ],
             ),
           ),
@@ -1687,16 +1706,29 @@ class _ContactWiseTransactionsScreenState
             child: pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.end,
               children: [
-                pw.Text('${tr.generatedBy}: $ownerName'),
-                pw.SizedBox(height: 3),
-                pw.Text('${tr.generatedOn}: ${_formatDateTime(generatedAt)}'),
-                pw.SizedBox(height: 3),
-                pw.Text(
-                  '${tr.period}: ${_formatDate(range.start)} - ${_formatDate(range.end)}',
-                  textAlign: pw.TextAlign.right,
+                await PdfReportText.build(
+                  '${tr.generatedBy}: $ownerName',
+                  width: 210,
+                  alignRight: true,
                 ),
                 pw.SizedBox(height: 3),
-                pw.Text('${tr.filter}: $filterLabel'),
+                await PdfReportText.build(
+                  '${tr.generatedOn}: ${_formatDateTime(generatedAt)}',
+                  width: 210,
+                  alignRight: true,
+                ),
+                pw.SizedBox(height: 3),
+                await PdfReportText.build(
+                  '${tr.period}: ${_formatDate(range.start)} - ${_formatDate(range.end)}',
+                  width: 210,
+                  alignRight: true,
+                ),
+                pw.SizedBox(height: 3),
+                await PdfReportText.build(
+                  '${tr.filter}: $filterLabel',
+                  width: 210,
+                  alignRight: true,
+                ),
               ],
             ),
           ),
@@ -1705,7 +1737,7 @@ class _ContactWiseTransactionsScreenState
     );
   }
 
-  pw.Widget _statementSummaryGrid({
+  Future<pw.Widget> _statementSummaryGrid({
     required double openingBalance,
     required double periodLent,
     required double periodBorrowed,
@@ -1713,14 +1745,14 @@ class _ContactWiseTransactionsScreenState
     required String ownerName,
     required AppLocalizations tr,
   }) {
-    return pw.TableHelper.fromTextArray(
+    return PdfReportTable.build(
       headers: [
         tr.opening,
         tr.ownerGave(ownerName),
         tr.ownerGot(ownerName),
         tr.closing,
       ],
-      data: [
+      rows: [
         [
           _statementMoney(openingBalance),
           _statementMoney(periodLent),
@@ -1728,22 +1760,21 @@ class _ContactWiseTransactionsScreenState
           _statementMoney(closingBalance),
         ],
       ],
-      border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.5),
-      headerStyle: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold),
-      cellStyle: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold),
-      headerDecoration: const pw.BoxDecoration(color: PdfColors.grey100),
-      cellAlignment: pw.Alignment.center,
+      widths: const [134, 134, 134, 134],
+      detailsColumn: 0,
+      cellFontSize: 12,
+      boldCells: true,
     );
   }
 
-  pw.Widget _statementTransactionTable(
+  Future<pw.Widget> _statementTransactionTable(
     List<ContactActivityItem> items,
     String ownerName,
     AppLocalizations tr,
   ) {
-    return pw.TableHelper.fromTextArray(
+    return PdfReportTable.build(
       headers: [tr.date, tr.type, tr.category, tr.details, tr.amount],
-      data: items.map((item) {
+      rows: items.map((item) {
         if (item.kind == ContactActivityKind.settlement) {
           final settlement = item.settlement!;
           return [
@@ -1755,7 +1786,7 @@ class _ContactWiseTransactionsScreenState
               tr,
               moneyFormatter: _statementMoney,
             ),
-            settlement.isNoCash
+            !StatementExportActivity.hasCashSettlement(settlement)
                 ? tr.settled
                 : _statementMoney(
                     settlement.isReceive
@@ -1767,27 +1798,30 @@ class _ContactWiseTransactionsScreenState
 
         final transaction = item.transaction!;
         final isSplitHistory = _isSplitHistoryOnly(transaction);
+        final isGroupPayment = StatementExportActivity.isGroupPayment(
+          transaction,
+        );
         final isSettlement = transaction.isSettlement;
         return [
           _formatDate(transaction.date),
           isSplitHistory
-              ? 'Group participation'
+              ? tr.groupParticipation
+              : isGroupPayment
+              ? tr.groupPayment
               : isSettlement
               ? tr.settledBadge
               : transaction.type == AppConstants.typeLend
               ? tr.ownerGave(ownerName)
               : tr.ownerGot(ownerName),
           _categoryLabel(transaction.category, tr),
-          _pdfSafeText(
-            _transactionDetails(
-              transaction,
-              ownerName,
-              tr,
-              moneyFormatter: _statementMoney,
-            ),
+          _transactionDetails(
+            transaction,
+            ownerName,
+            tr,
+            moneyFormatter: _statementMoney,
           ),
-          isSplitHistory
-              ? '—'
+          isSplitHistory || isGroupPayment
+              ? '-'
               : _statementMoney(
                   transaction.type == AppConstants.typeLend
                       ? transaction.amount
@@ -1795,27 +1829,8 @@ class _ContactWiseTransactionsScreenState
                 ),
         ];
       }).toList(),
-      border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.5),
-      headerStyle: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold),
-      cellStyle: const pw.TextStyle(fontSize: 7.5),
-      headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
-      rowDecoration: const pw.BoxDecoration(color: PdfColors.white),
-      oddRowDecoration: const pw.BoxDecoration(color: PdfColors.white),
-      headerAlignment: pw.Alignment.centerLeft,
-      cellAlignment: pw.Alignment.centerLeft,
-      cellAlignments: const {
-        0: pw.Alignment.centerLeft,
-        1: pw.Alignment.centerLeft,
-        2: pw.Alignment.centerLeft,
-        3: pw.Alignment.centerLeft,
-        4: pw.Alignment.centerRight,
-      },
-      columnWidths: const {
-        0: pw.FixedColumnWidth(56),
-        1: pw.FixedColumnWidth(50),
-        2: pw.FixedColumnWidth(48),
-        4: pw.FixedColumnWidth(64),
-      },
+      widths: const [58, 70, 60, 280, 68],
+      detailsColumn: 3,
     );
   }
 
@@ -1837,42 +1852,6 @@ class _ContactWiseTransactionsScreenState
       borderRadius: pw.BorderRadius.circular(8),
       border: pw.Border.all(color: PdfColors.grey300, width: 0.5),
     );
-  }
-
-  bool _matchesStatementFilter(TransactionModel transaction) {
-    return _filterCategory == null || transaction.category == _filterCategory;
-  }
-
-  double _netForTransactions(List<TransactionModel> transactions) {
-    return transactions.fold<double>(0, (sum, transaction) {
-      if (_isSplitHistoryOnly(transaction)) return sum;
-      return sum +
-          (transaction.type == AppConstants.typeLend
-              ? transaction.amount
-              : -transaction.amount);
-    });
-  }
-
-  double _sumByType(List<ContactActivityItem> items, String type) {
-    return items.fold<double>(0, (sum, item) {
-      if (item.kind == ContactActivityKind.settlement) {
-        final settlement = item.settlement!;
-        if (settlement.isNoCash) return sum;
-        if (type == AppConstants.typeBorrow && settlement.isReceive) {
-          return sum + settlement.netAmount;
-        }
-        if (type == AppConstants.typeLend && settlement.isPay) {
-          return sum + settlement.netAmount;
-        }
-        return sum;
-      }
-
-      final transaction = item.transaction!;
-      if (_isSplitHistoryOnly(transaction) || transaction.type != type) {
-        return sum;
-      }
-      return sum + transaction.amount;
-    });
   }
 
   String _statementFilterLabel(AppLocalizations tr) {
@@ -1904,10 +1883,12 @@ class _ContactWiseTransactionsScreenState
     final formatMoney =
         moneyFormatter ?? (double amount) => CurrencyFormatter.format(amount);
     if (_isSplitHistoryOnly(transaction)) {
-      final splitTitle = transaction.description
-          ?.replaceFirst(_splitHistoryDescriptionPrefix, '')
-          .trim();
-      return splitTitle?.isNotEmpty == true ? splitTitle! : tr.split;
+      final splitTitle = StatementExportActivity.groupTitle(transaction);
+      return splitTitle.isNotEmpty ? splitTitle : tr.split;
+    }
+    if (StatementExportActivity.isGroupPayment(transaction)) {
+      final title = StatementExportActivity.groupTitle(transaction);
+      return '${title.isEmpty ? tr.groupPayment : title} | ${tr.paid} ${formatMoney(transaction.amount)}';
     }
     if (transaction.isSettlement) {
       final subtitle = _settlementSubtitleFor(transaction, tr);
@@ -1954,20 +1935,25 @@ class _ContactWiseTransactionsScreenState
         transaction.itemName!.trim(),
       if (transaction.quantity?.trim().isNotEmpty == true)
         transaction.quantity!.trim(),
+      if (transaction.expectedDate != null)
+        '${tr.expectedReturn}: ${_formatDate(transaction.expectedDate!)}',
     ];
     return parts.isEmpty ? '-' : parts.join(' | ');
   }
 
   String _statementMoney(double amount) {
-    return CurrencyFormatter.format(amount, symbol: 'Rs');
+    return CurrencyFormatter.format(amount);
   }
 
-  String _pdfSafeText(String value) => value.replaceAll('₹', 'Rs');
+  String _formatDate(DateTime date) => DateFormat(
+    'dd MMM yyyy',
+    Localizations.localeOf(context).languageCode,
+  ).format(date);
 
-  String _formatDate(DateTime date) => DateFormat('dd MMM yyyy').format(date);
-
-  String _formatDateTime(DateTime date) =>
-      DateFormat('dd MMM yyyy, hh:mm a').format(date);
+  String _formatDateTime(DateTime date) => DateFormat(
+    'dd MMM yyyy, hh:mm a',
+    Localizations.localeOf(context).languageCode,
+  ).format(date);
 
   DateTime _endOfDay(DateTime date) {
     return DateTime(date.year, date.month, date.day, 23, 59, 59, 999);
@@ -2781,7 +2767,7 @@ String _settlementBreakdownText(
     parts.add('${tr.splitBalance} ${formatMoney(settlement.splitCleared)}');
   }
   if (parts.isEmpty) return '';
-  return '${tr.clearedBreakdown}: ${parts.join(' • ')}';
+  return '${tr.clearedBreakdown}: ${parts.join(', ')}';
 }
 
 String _settlementStatementDetails(
@@ -2789,11 +2775,14 @@ String _settlementStatementDetails(
   AppLocalizations tr, {
   String Function(double amount)? moneyFormatter,
 }) {
-  final main = _settlementNetText(
-    settlement,
-    tr,
-    moneyFormatter: moneyFormatter,
-  );
+  final formatMoney = moneyFormatter ?? CurrencyFormatter.format;
+  final amount = formatMoney(settlement.netAmount);
+  final contactName = settlement.contactName ?? tr.unknown;
+  final main = !StatementExportActivity.hasCashSettlement(settlement)
+      ? tr.noCashPaymentNeeded
+      : settlement.isReceive
+      ? tr.contactPaysYou(contactName, amount)
+      : tr.youPayContact(contactName, amount);
   final breakdown = _settlementBreakdownText(
     settlement,
     tr,
@@ -2803,6 +2792,12 @@ String _settlementStatementDetails(
     main,
     if (breakdown.isNotEmpty) breakdown,
     if (settlement.offsetAmount > 0.01) tr.balancesClearedTogetherReportNote,
+    if (StatementExportActivity.hasCashSettlement(settlement))
+      '${tr.paymentMethodReport}: ${settlement.settlementMethod == AppConstants.settlementMethodUpi ? tr.upi : tr.manualPaymentReport}',
+    if (settlement.paymentReference?.trim().isNotEmpty == true)
+      '${tr.paymentReferenceReport}: ${settlement.paymentReference!.trim()}',
+    if (settlement.note?.trim().isNotEmpty == true)
+      '${tr.note}: ${settlement.note!.trim()}',
   ];
   return parts.join(' | ');
 }

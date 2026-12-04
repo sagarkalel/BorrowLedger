@@ -1311,6 +1311,9 @@ class AppLocalizationsHi extends AppLocalizations {
   String get splitAmong => 'इनमें बाँटें';
 
   @override
+  String get shareDetailsNotRecorded => 'हिस्सों की जानकारी दर्ज नहीं है';
+
+  @override
   String sharingPeople(Object names) {
     return 'हिस्सेदार: $names';
   }
@@ -1399,6 +1402,71 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get billsTotal => 'बिल का कुल जोड़';
+
+  @override
+  String get billSummary => 'बिल का सारांश';
+
+  @override
+  String get itemsSubtotal => 'वस्तुओं का कुल जोड़';
+
+  @override
+  String get addDiscount => 'छूट जोड़ें';
+
+  @override
+  String get apply => 'लागू करें';
+
+  @override
+  String get selectPayer => 'भुगतान करने वाला चुनें';
+
+  @override
+  String get addGst => 'GST जोड़ें';
+
+  @override
+  String get removeDiscount => 'छूट हटाएँ';
+
+  @override
+  String get removeGst => 'GST हटाएँ';
+
+  @override
+  String get receiptAdjustments => 'रसीद समायोजन';
+
+  @override
+  String get receiptAdjustmentsHelp =>
+      'छूट हर व्यक्ति की मूल वस्तु राशि के अनुपात में बँटती है। GST छूट के बाद की राशि के अनुपात में बँटता है।';
+
+  @override
+  String get receiptItems => 'वस्तुएँ';
+
+  @override
+  String get shareCalculationTitle => 'हिस्से की गणना';
+
+  @override
+  String get finalShare => 'अंतिम हिस्सा';
+
+  @override
+  String get exportPeopleAndShares => 'लोग और उनके हिस्से';
+
+  @override
+  String get seeHowSharesCalculated => 'हिस्से की गणना देखें';
+
+  @override
+  String get hideShareCalculation => 'हिस्से की गणना छिपाएँ';
+
+  @override
+  String get discountAmount => 'छूट';
+
+  @override
+  String get discountPercent => 'छूट %';
+
+  @override
+  String get gstAmount => 'GST राशि';
+
+  @override
+  String get checkoutPayer => 'भुगतान किसने किया';
+
+  @override
+  String get oldGstBillReminder =>
+      'यदि GST पहले से बिल के रूप में जोड़ा है, तो यहाँ GST दर्ज करने से पहले वह बिल हटाएँ।';
 
   @override
   String paidTotalExceedsBills(Object amount) {
@@ -2012,12 +2080,15 @@ class AppLocalizationsHi extends AppLocalizations {
   String get contactReferences => 'संपर्क जानकारी और फोटो';
 
   @override
+  String get receiptFilesInBackup => 'रसीद अटैचमेंट';
+
+  @override
   String get canShareBackupFile =>
       'आप बैकअप फाइल शेयर कर सकते हैं या बाद के लिए सुरक्षित रख सकते हैं';
 
   @override
   String get backupSecurityWarning =>
-      'इस बैकअप में संवेदनशील वित्तीय रिकॉर्ड, संपर्क, UPI ID और फोटो हैं। यह आपके चुने हुए पासवर्ड से एन्क्रिप्ट होगा। इसे रीस्टोर करने के लिए पासवर्ड जरूरी है और HisaabMate इसे वापस नहीं पा सकता।';
+      'इस बैकअप में संवेदनशील रिकॉर्ड, रसीद फाइलें, संपर्क, UPI ID और फोटो हैं। यह आपके चुने हुए पासवर्ड से एन्क्रिप्ट होगा। इसे रीस्टोर करने के लिए पासवर्ड जरूरी है और HisaabMate इसे वापस नहीं पा सकता।';
 
   @override
   String get backupPasswordTitle => 'बैकअप सुरक्षित करें';
@@ -2288,7 +2359,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get createsJsonFile =>
-      'एक एन्क्रिप्टेड बैकअप फाइल बनाता है जिसमें शामिल हैं:';
+      'एक एन्क्रिप्टेड बैकअप आर्काइव बनाता है जिसमें शामिल हैं:';
 
   @override
   String get fileSavedLocally =>
@@ -2329,7 +2400,73 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get backupFilesInJson =>
-      'नए बैकअप आपके रिकॉर्ड, संपर्क जानकारी, UPI ID और संपर्क फोटो को पासवर्ड से एन्क्रिप्ट करते हैं। भूला हुआ पासवर्ड HisaabMate वापस नहीं पा सकता; फाइल शेयर करने पर प्राप्तकर्ता को एन्क्रिप्टेड फाइल मिलती है।';
+      'नए बैकअप आपके रिकॉर्ड, रसीद अटैचमेंट, संपर्क जानकारी, UPI ID और संपर्क फोटो को पासवर्ड से एन्क्रिप्ट करते हैं। रसीदें इस एन्क्रिप्टेड एक्सपोर्ट में शामिल हैं, स्वचालित डिवाइस बैकअप में नहीं। भूला हुआ पासवर्ड HisaabMate वापस नहीं पा सकता।';
+
+  @override
+  String get receiptAttachment => 'रसीद अटैचमेंट';
+
+  @override
+  String get receiptOptional => 'रसीद (वैकल्पिक)';
+
+  @override
+  String get receiptOptionalSizeLimit => 'वैकल्पिक · अधिकतम 5 MB';
+
+  @override
+  String get undoReceiptRemoval => 'वापस लें';
+
+  @override
+  String get addReceipt => 'रसीद जोड़ें';
+
+  @override
+  String get replaceReceipt => 'रसीद बदलें';
+
+  @override
+  String get removeReceipt => 'रसीद हटाएं';
+
+  @override
+  String get takeReceiptPhoto => 'रसीद की फोटो लें';
+
+  @override
+  String get chooseReceiptImage => 'तस्वीर चुनें';
+
+  @override
+  String get chooseReceiptPdf => 'PDF चुनें';
+
+  @override
+  String get viewReceipt => 'रसीद देखें';
+
+  @override
+  String get receiptWillBeRemoved => 'सेव करने पर रसीद हट जाएगी';
+
+  @override
+  String get receiptUnavailable =>
+      'यह रसीद इस डिवाइस पर उपलब्ध नहीं है। इसे एन्क्रिप्टेड HisaabMate बैकअप से रीस्टोर करें या फिर से जोड़ें।';
+
+  @override
+  String get receiptFileTooLarge => 'रसीद फाइल 5 MB या उससे छोटी होनी चाहिए।';
+
+  @override
+  String get receiptImageTooLarge =>
+      'इस तस्वीर को पढ़ने योग्य रखते हुए 5 MB तक छोटा नहीं किया जा सका। दूसरी फोटो आज़माएं।';
+
+  @override
+  String get receiptInvalidFile => 'यह रसीद फाइल अमान्य है या समर्थित नहीं है।';
+
+  @override
+  String get receiptPreviewFailed =>
+      'रसीद नहीं खुल सकी। यह खराब या पासवर्ड-सुरक्षित हो सकती है।';
+
+  @override
+  String get receiptAttachmentFailed =>
+      'रिकॉर्ड सेव हो गया, लेकिन रसीद अटैच नहीं हो सकी। आप इसे रिकॉर्ड के विवरण से जोड़ सकते हैं।';
+
+  @override
+  String get receiptExportFailed =>
+      'रसीद बैकअप तैयार नहीं हो सका। डिवाइस की खाली जगह जांचें और फिर कोशिश करें।';
+
+  @override
+  String get receiptBackupIssue =>
+      'रसीद फाइल उपलब्ध नहीं है या अमान्य है। अटैचमेंट जांचें और फिर से प्रयास करें।';
 
   @override
   String get changePhoto => 'फोटो बदलें';
@@ -2377,11 +2514,11 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get termsOfServiceContent =>
-      'HisaabMate निजी वित्तीय जानकारी दर्ज करने में मदद करता है। यह वित्तीय, कानूनी या टैक्स सलाह नहीं देता और भुगतान प्रोसेस नहीं करता। अपने रिकॉर्ड और फैसलों की जांच करना आपकी जिम्मेदारी है।';
+      'HisaabMate निजी वित्तीय जानकारी दर्ज करने में मदद करता है। यह वित्तीय, कानूनी या टैक्स सलाह नहीं देता, भुगतान प्रोसेस नहीं करता और रसीदों की जांच नहीं करता। अपने रिकॉर्ड की जांच और रसीदें सावधानी से शेयर करना आपकी जिम्मेदारी है।';
 
   @override
   String get privacyPolicyContent =>
-      'HisaabMate आपके लेजर रिकॉर्ड, खर्च, संपर्क जानकारी, UPI ID और प्रोफाइल फोटो आपके डिवाइस में स्थानीय रूप से रखता है। हम यह डेटा अपने सर्वर पर एकत्र या भेजते नहीं हैं। यदि आप बैकअप एक्सपोर्ट या शेयर करते हैं, तो प्राप्त करने वाला ऐप या व्यक्ति उसे देख सकता है। पूरी जानकारी के लिए गोपनीयता नीति देखें।';
+      'HisaabMate आपके लेजर रिकॉर्ड, खर्च, रसीद अटैचमेंट, संपर्क जानकारी, UPI ID और प्रोफाइल फोटो आपके डिवाइस पर स्थानीय रूप से रखता है। रसीदें स्वचालित डिवाइस बैकअप में शामिल नहीं होतीं; वे पासवर्ड-सुरक्षित ऐप एक्सपोर्ट में शामिल होती हैं। हम उन्हें अपने सर्वर पर नहीं भेजते। पूरी जानकारी के लिए गोपनीयता नीति देखें।';
 
   @override
   String get developedBy => 'डेवलपर: सागर हरिदास काळेल';
@@ -3049,4 +3186,26 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get marathi => 'मराठी';
+
+  @override
+  String get groupParticipation => 'समूह खर्च में हिस्सा';
+
+  @override
+  String get groupPayment => 'समूह भुगतान';
+
+  @override
+  String get noPaymentNeeded => 'भुगतान की ज़रूरत नहीं';
+
+  @override
+  String get paymentMethodReport => 'तरीका';
+
+  @override
+  String get manualPaymentReport => 'मैन्युअल';
+
+  @override
+  String get paymentReferenceReport => 'संदर्भ';
+
+  @override
+  String get groupHistoryBalanceNote =>
+      'समूह खर्च में हिस्सा और भुगतान की प्रविष्टियाँ इतिहास दिखाती हैं। वे मौजूदा समूह बैलेंस में पहले से शामिल हैं, इसलिए इन कुल राशियों में दोबारा नहीं जोड़ी जातीं।';
 }

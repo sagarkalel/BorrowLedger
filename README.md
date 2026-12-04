@@ -9,6 +9,9 @@ records.
 - Dashboard summaries for lending, borrowing, expenses, and balances.
 - Borrow/lend records with contacts, statuses, notes, and settlement actions.
 - Personal and group expense tracking with split calculations.
+- Optional receipt attachments for personal expenses, eligible contact
+  transactions, and whole group expenses. Attach an image from the camera or
+  gallery, or a PDF; files are limited to 5 MB.
 - Contact details, optional UPI IDs, and optional contact profile photos.
 - English, Hindi, and Marathi localization.
 - Light, dark, and system theme modes.
@@ -25,13 +28,16 @@ The current release requires no account and has no backend, analytics,
 advertising, cloud sync, or developer-operated cloud storage. Records remain
 on the device unless you explicitly export or share a backup. Contacts,
 camera, and photo access are optional and are requested only for their related
-features.
+features. Receipt capture is optional and uses the camera or image picker only
+when you choose to attach a receipt.
 
 New backups are encrypted by default with a password. HisaabMate does not
 store or recover the password, so a forgotten password cannot restore a
-backup. Backups contain financial records, contact information, UPI IDs, and
-profile photos. Sharing a backup gives the receiving app or person access to
-the file, subject to their own policies.
+backup. Backups contain financial records, receipt attachments, contact
+information, UPI IDs, and profile photos. Receipt files are excluded from
+automatic device backups and are included only in a user-requested encrypted
+app backup. Sharing a backup gives the receiving app or person access to the
+file, subject to their own policies.
 
 App Lock is optional. Fingerprint, Face ID, PIN, pattern, and password checks
 are handled by the operating system; HisaabMate does not collect or store
@@ -84,8 +90,8 @@ application code or documentation.
 
 - Contacts: optional, only when selecting or using contacts for ledger
   entries; the app does not modify device contacts.
-- Camera: optional, only for taking a contact profile photo.
-- Photos: optional, only for selecting a contact profile photo.
+- Camera: optional, only when taking a contact profile photo or expense receipt.
+- Photos: optional, only when selecting a contact profile photo or receipt.
 - Backup import/export: uses the system file picker and does not require broad
   storage permission.
 - App Lock: optional device authentication; biometric data is handled by the
